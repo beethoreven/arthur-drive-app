@@ -202,13 +202,14 @@ class EntryMenu {
     if (done != null) onChanged();
   }
 
-  void folderInfo(Entry entry) {
+  /// location 不給就寫它的上一層。
+  void folderInfo(Entry entry, {String? location}) {
     final state = AppScope.of(context, listen: false);
     showDialog<void>(
       context: context,
       builder: (_) => _FolderInfoDialog(
         entry: entry,
-        location: placeOf(parentPath(entry.path)),
+        location: location ?? placeOf(parentPath(entry.path)),
         stats: state.client.stats(space.id, entry.path),
       ),
     );
@@ -428,6 +429,19 @@ class _BrowserScreenState extends State<BrowserScreen> {
       _menuFor(fromSearch: true).show(hit.entry, at: button == null ? null : rectOfBox(context, button), subtitle: hit.location);
 
   void _download(Entry entry) => _menuFor().download(entry);
+
+  /// 工具列的「資料夾資訊」：目前所在的這個資料夾（含分享的起點本身）。位置寫上一層；
+  /// 擁有者的最上層與連結的起點沒有上一層，寫「—」。清單沒有這個資料夾自己的修改時間，寫「—」。
+  void _currentFolderInfo() {
+    final menu = _menuFor();
+    final String location;
+    if (widget.path.isNotEmpty) {
+      location = menu.placeOf(parentPath(widget.path));
+    } else {
+      location = _isDrive || widget.space.id == 'link' ? '—' : driveRootName;
+    }
+    menu.folderInfo(Entry(name: _title, path: widget.path, isDir: true, typeName: '資料夾'), location: location);
+  }
 
   Widget _searchView() {
     final results = _searchResults;
@@ -870,6 +884,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
             ],
           ),
           actions: [
+            if (_listing?.isDir ?? false)
+              isDesktop
+                  ? TextButton.icon(onPressed: _currentFolderInfo, icon: const Icon(Icons.info_outline), label: const Text('資料夾資訊'))
+                  : IconButton(tooltip: '資料夾資訊', icon: const Icon(Icons.info_outline), onPressed: _currentFolderInfo),
             if (!isDesktop && (_listing?.isDir ?? false))
               IconButton(
                 tooltip: '搜尋',
@@ -880,6 +898,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
                   _searchFocus.requestFocus();
                 },
               ),
+            // 搜尋結果照服務回的順序（淺的先列），不提供排序。
+            if (!_searching)
             PopupMenuButton<SortBy>(
               tooltip: '排序',
               icon: const Icon(Icons.sort),
