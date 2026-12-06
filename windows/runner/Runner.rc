@@ -90,11 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "arthur-drive" "\0"
-            VALUE "FileDescription", "Arthur Drive" "\0"
+            VALUE "FileDescription", "阿舍雲端硬碟" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "ArthurDriveApp" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 arthur-drive. All rights reserved." "\0"
             VALUE "OriginalFilename", "ArthurDriveApp.exe" "\0"
+            // ProductName 決定 %AppData% 裡的資料夾（登入憑證與傳輸清單），改了已經裝的人會被登出，所以維持英文；工作管理員顯示的是 FileDescription。
             VALUE "ProductName", "Arthur Drive" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
