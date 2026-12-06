@@ -254,6 +254,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> signOut() async {
+    _abandonReauth();
     await client.logout();
     await googleSignOut();
     await _forgetSession();
@@ -275,15 +276,31 @@ class AppState extends ChangeNotifier {
   }
 
   /// 請求被回 401（登入失效）：叫出登入畫面，登入後再送一次。
+  /// 同時有好幾個請求被回 401 時共用同一次重新登入。出口：登入成功（complete）、
+  /// 登出／離開連結／換到別的身分（[_abandonReauth]，等待中的請求收到 401 的錯誤）。
   Future<void> _reauthenticate() async {
+    final existing = _reauth;
+    if (existing != null) return existing.future;
+    final waiting = Completer<void>();
+    _reauth = waiting;
     await _forgetSession();
-    _reauth = Completer<void>();
     _lock(forLink: linkCode != null, message: '登入已失效，請重新登入。');
     notifyListeners();
-    await _reauth!.future;
-    _reauth = null;
+    try {
+      await waiting.future;
+    } finally {
+      if (identical(_reauth, waiting)) _reauth = null;
+    }
     phase = Phase.ready;
     notifyListeners();
+  }
+
+  void _abandonReauth() {
+    final waiting = _reauth;
+    _reauth = null;
+    if (waiting != null && !waiting.isCompleted) {
+      waiting.completeError(ArthurDriveException(401, 'unauthorized', '登入已失效'));
+    }
   }
 
   // ------------------------------------------------------------ 網址（App Links、分享的網址）
@@ -297,6 +314,7 @@ class AppState extends ChangeNotifier {
       linkCode = null;
     }
     if (linkCode != wasLink || phase != Phase.ready) {
+      if (linkCode != wasLink) _abandonReauth();
       pendingRoute = route;
       await boot();
       return;
@@ -314,6 +332,7 @@ class AppState extends ChangeNotifier {
 
   /// 離開連結，回到自己的帳號。
   Future<void> leaveLink() async {
+    _abandonReauth();
     linkCode = null;
     link = null;
     await boot();

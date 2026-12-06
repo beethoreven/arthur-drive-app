@@ -31,6 +31,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
   Listing? _listing;
   Object? _error;
   bool _loading = true;
+  // 每次重新讀清單加一；比較慢回來的舊回應不能蓋掉新的。
+  int _generation = 0;
   SortBy _sort = SortBy.name;
   bool _descending = false;
 
@@ -42,11 +44,12 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   Future<void> _load() async {
     final state = AppScope.of(context, listen: false);
+    final generation = ++_generation;
     setState(() => _loading = true);
     try {
       final listing = await state.client.list(widget.space.id, widget.path);
       state.clearOffline();
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _listing = listing;
         _error = null;
@@ -54,7 +57,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       });
     } on Object catch (e) {
       if (e is OfflineException) state.reportOffline(e);
-      if (!mounted) return;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _error = e;
         _loading = false;
@@ -456,6 +459,8 @@ class _FolderPickerState extends State<FolderPicker> {
   late String _path = widget.start;
   List<Entry>? _folders;
   Object? _error;
+  // 切換資料夾時加一：慢回來的上一個資料夾的清單不能顯示在新的位置。
+  int _generation = 0;
 
   @override
   void initState() {
@@ -464,15 +469,18 @@ class _FolderPickerState extends State<FolderPicker> {
   }
 
   Future<void> _load() async {
+    final generation = ++_generation;
     setState(() {
       _folders = null;
       _error = null;
     });
     try {
       final listing = await AppScope.of(context, listen: false).client.list(widget.space.id, _path);
-      if (mounted) setState(() => _folders = listing.entries.where((e) => e.isDir && e.path != widget.moving).toList());
+      if (mounted && generation == _generation) {
+        setState(() => _folders = listing.entries.where((e) => e.isDir && e.path != widget.moving).toList());
+      }
     } on Object catch (e) {
-      if (mounted) setState(() => _error = e);
+      if (mounted && generation == _generation) setState(() => _error = e);
     }
   }
 

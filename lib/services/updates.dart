@@ -1,7 +1,7 @@
 /// 檢查有沒有新版：讀網頁上的 version.json（照平台分開寫）。沒簽章的 App 不能靜默更新，只提示去下載。
 ///
 /// version.json 的格式：
-/// {"android": {"version": "0.1.0", "url": "…/ArthurDrive-0.1.0.apk", "min": "0.1.0"}, "windows": {…}, "macos": {…}}
+/// {"android": {"version": "0.4.0", "url": "…/releases/latest/download/ArthurDrive-App.apk", "min": "0.4.0"}, "windows": {…}, "macos": {…}}
 /// min：比它舊的版本一定要更新（例如服務的 API 改了）。
 library;
 

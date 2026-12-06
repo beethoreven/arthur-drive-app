@@ -92,7 +92,9 @@ Future<String> _desktop() async {
     if (!await launchUrl(authorize, mode: LaunchMode.externalApplication)) {
       throw LoginProblem('打不開瀏覽器');
     }
-    final request = await server.first.timeout(const Duration(minutes: 5), onTimeout: () => throw const LoginCancelled());
+    // 一直收到真正的回呼為止：瀏覽器可能先送別的請求（/favicon.ico、預先連線、舊分頁重新整理），
+    // 只收第一個連線的話會被它搶走而登入失敗。
+    final request = await _callback(server).timeout(const Duration(minutes: 5), onTimeout: () => throw const LoginCancelled());
     final params = request.uri.queryParameters;
     final ok = params['state'] == state && params['code'] != null;
     request.response
@@ -134,4 +136,15 @@ Future<String> _desktop() async {
   } finally {
     await server.close(force: true);
   }
+}
+
+/// 等到帶 code 或 error 的回呼；其他請求回 404，連線照樣收下一個。
+Future<HttpRequest> _callback(HttpServer server) async {
+  await for (final request in server) {
+    final params = request.uri.queryParameters;
+    if (request.uri.path == '/' && (params.containsKey('code') || params.containsKey('error'))) return request;
+    request.response.statusCode = HttpStatus.notFound;
+    await request.response.close();
+  }
+  throw const LoginCancelled();
 }
