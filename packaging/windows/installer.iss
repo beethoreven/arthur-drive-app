@@ -4,7 +4,8 @@
 ; 裝在 %LocalAppData%\Programs\ArthurDriveApp、PrivilegesRequired=lowest：不需要系統管理員。
 ; 登入憑證與傳輸清單在 %AppData%\arthur-drive\Arthur Drive（Flutter 照 Runner.rc 的 CompanyName／ProductName 決定），
 ; 更新版本不會動到；解除安裝時才問要不要刪（預設「否」）。
-; 安裝檔的檔名固定（ArthurDrive-App-Setup.exe）：網頁的下載頁連到 GitHub Release 的 latest/download/<檔名>。
+; 安裝檔的檔名帶版本號（ArthurDrive-App-Setup-<版本>.exe，版本跟下面的 MyAppVersion 同一個來源）：
+; 網頁的下載頁與 version.json 連到 GitHub Release 的 download/v<版本>/<檔名>。
 
 #define MyAppName "阿舍雲端硬碟"
 #define MyAppExeName "ArthurDriveApp.exe"
@@ -27,7 +28,7 @@ DefaultDirName={localappdata}\Programs\ArthurDriveApp
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=dist
-OutputBaseFilename=ArthurDrive-App-Setup
+OutputBaseFilename=ArthurDrive-App-Setup-{#MyAppVersion}
 SetupIconFile=..\..\windows\runner\resources\app_icon.ico
 Compression=lzma2
 SolidCompression=yes

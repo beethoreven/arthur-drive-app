@@ -1,7 +1,7 @@
 @echo off
 rem Builds the Windows installer of the Arthur Drive app:
 rem   1. flutter build windows --release (Google desktop OAuth client from the environment)
-rem   2. Inno Setup (ISCC.exe) packs build\windows\x64\runner\Release into dist\ArthurDrive-App-Setup.exe
+rem   2. Inno Setup (ISCC.exe) packs build\windows\x64\runner\Release into dist\ArthurDrive-App-Setup-<version>.exe
 rem
 rem Environment:
 rem   DESKTOP_CLIENT_ID, DESKTOP_CLIENT_SECRET  Google OAuth client of type "Desktop app" (required)
@@ -23,9 +23,11 @@ if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA
 if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
 if exist "%ProgramFiles%\Inno Setup 6\ISCC.exe" set "ISCC=%ProgramFiles%\Inno Setup 6\ISCC.exe"
 if not defined ISCC goto no_iscc
+rem The version in the file name comes from the built exe (pubspec.yaml); drop older installers so dist holds only this one.
+if exist "%SCRIPT_DIR%dist\ArthurDrive-App-Setup*.exe" del /q "%SCRIPT_DIR%dist\ArthurDrive-App-Setup*.exe"
 "%ISCC%" "%SCRIPT_DIR%installer.iss"
 if errorlevel 1 goto iscc_failed
-echo Installer: %SCRIPT_DIR%dist\ArthurDrive-App-Setup.exe
+for %%F in ("%SCRIPT_DIR%dist\ArthurDrive-App-Setup-*.exe") do echo Installer: %%~fF
 popd
 exit /b 0
 

@@ -162,7 +162,7 @@ App 打開時讀網頁上的 `version.json`（一開始就照 `android`、`windo
   packaging\windows\build_installer.bat
   ```
 
-  產出 `packaging\windows\dist\ArthurDrive-App-Setup.exe`。
+  產出 `packaging\windows\dist\ArthurDrive-App-Setup-<版本>.exe`（版本取自 `pubspec.yaml`，去掉 `+` 後面的建置編號）。
 
 - **Mac**（在 Mac 上）：
 
@@ -176,8 +176,8 @@ App 打開時讀網頁上的 `version.json`（一開始就照 `android`、`windo
 
 ## Part E. 發布
 
-1. 在這個 repo 建 GitHub Release（標籤 `v<版本>`），附上 `ArthurDrive-App.apk`、`ArthurDrive-App-Setup.exe`、`ArthurDrive-App.dmg`（檔名固定，下載頁連 `latest/download/<檔名>`）。
-2. 更新網頁的 `version.json`（各平台的 `version`；服務的 API 有不相容的改動時一併提高 `min`），推上網頁的 repo。
+1. 在這個 repo 建 GitHub Release（標籤 `v<版本>`），附上帶版本號的 `ArthurDrive-App-<版本>.apk`、`ArthurDrive-App-Setup-<版本>.exe`、`ArthurDrive-App-<版本>.dmg`（APK 與 DMG 建出來的檔名沒有版本號，上傳前改名）。
+2. 更新網頁的 `download.html` 與 `version.json`：下載網址改成 `releases/download/v<版本>/<檔名>`，`version.json` 各平台的 `version` 也改（服務的 API 有不相容的改動時一併提高 `min`），推上網頁的 repo。
 3. 在手機與電腦各裝一次新版，確認登入、瀏覽、上傳、下載。
 
 ---
@@ -346,7 +346,7 @@ If the icon changed, regenerate it first: `powershell -NoProfile -ExecutionPolic
   packaging\windows\build_installer.bat
   ```
 
-  Produces `packaging\windows\dist\ArthurDrive-App-Setup.exe`.
+  Produces `packaging\windows\dist\ArthurDrive-App-Setup-<version>.exe` (the version comes from `pubspec.yaml`, without the build number after `+`).
 
 - **Mac** (on a Mac):
 
@@ -360,6 +360,6 @@ If the icon changed, regenerate it first: `powershell -NoProfile -ExecutionPolic
 
 ### Part E. Releasing
 
-1. Create a GitHub Release in this repo (tag `v<version>`) with `ArthurDrive-App.apk`, `ArthurDrive-App-Setup.exe` and `ArthurDrive-App.dmg` attached (fixed names: the download page links to `latest/download/<name>`).
-2. Update `version.json` on the web page (each platform's `version`; raise `min` too when the service API changes incompatibly) and push the web repo.
+1. Create a GitHub Release in this repo (tag `v<version>`) with the versioned `ArthurDrive-App-<version>.apk`, `ArthurDrive-App-Setup-<version>.exe` and `ArthurDrive-App-<version>.dmg` attached (the APK and DMG are built without the version in their names: rename them before uploading).
+2. Update `download.html` and `version.json` on the web page: point the download links to `releases/download/v<version>/<name>` and set each platform's `version` in `version.json` ( raise `min` too when the service API changes incompatibly) and push the web repo.
 3. Install the new version on a phone and a computer and check sign-in, browsing, upload and download.
