@@ -7,8 +7,13 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- 下載存到「下載/阿舍雲」：Android 9 以下要這個權限，Android 10 要 requestLegacyExternalStorage，11 起不用。 -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <!-- 不備份、不在換手機時搬移：登入憑證用這台的 Keystore 加密，搬過去也解不開；
+         上傳佇列記的是這台手機上的檔案位置，搬過去也沒有意義。 -->
     <application
         android:label="阿舍雲端硬碟"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:requestLegacyExternalStorage="true"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
