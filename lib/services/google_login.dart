@@ -36,6 +36,15 @@ Future<String> googleIdToken({required String? webClientId}) async {
 
 bool _initialized = false;
 
+/// 桌面版正在等瀏覽器時，按「取消」用。
+Completer<void>? _desktopCancel;
+
+/// 中止正在等瀏覽器的登入（沒有在等就什麼都不做）。
+void cancelGoogleLogin() {
+  final cancel = _desktopCancel;
+  if (cancel != null && !cancel.isCompleted) cancel.complete();
+}
+
 Future<String> _mobile(String? webClientId) async {
   if (webClientId == null || webClientId.isEmpty) {
     throw LoginProblem('阿舍雲還沒設定 Google 登入（擁有者要在阿舍雲管理填 Google 用戶端 ID）');
@@ -72,6 +81,7 @@ Future<String> _desktop() async {
     throw LoginProblem('這一版的 App 沒有設定桌面版的 Google 用戶端 ID，不能登入（請下載正式版）');
   }
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  final cancel = _desktopCancel = Completer<void>();
   final redirect = 'http://127.0.0.1:${server.port}';
   final random = Random.secure();
   String token(int bytes) => base64UrlEncode(List<int>.generate(bytes, (_) => random.nextInt(256))).replaceAll('=', '');
@@ -94,7 +104,10 @@ Future<String> _desktop() async {
     }
     // 一直收到真正的回呼為止：瀏覽器可能先送別的請求（/favicon.ico、預先連線、舊分頁重新整理），
     // 只收第一個連線的話會被它搶走而登入失敗。
-    final request = await _callback(server).timeout(const Duration(minutes: 5), onTimeout: () => throw const LoginCancelled());
+    final request = await Future.any([
+      _callback(server),
+      cancel.future.then<HttpRequest>((_) => throw const LoginCancelled()),
+    ]).timeout(const Duration(minutes: 5), onTimeout: () => throw const LoginCancelled());
     final params = request.uri.queryParameters;
     final ok = params['state'] == state && params['code'] != null;
     request.response
@@ -128,12 +141,18 @@ Future<String> _desktop() async {
       return idToken;
     } on SocketException {
       throw LoginProblem('連不到 Google');
+    } on IOException catch (e) {
+      // 例如 TLS 交握失敗（HandshakeException 不是 SocketException）。
+      throw LoginProblem('連不到 Google：$e');
+    } on FormatException {
+      throw LoginProblem('Google 的回應看不懂');
     } on TimeoutException {
       throw LoginProblem('Google 沒有回應');
     } finally {
       client.close();
     }
   } finally {
+    if (identical(_desktopCancel, cancel)) _desktopCancel = null;
     await server.close(force: true);
   }
 }

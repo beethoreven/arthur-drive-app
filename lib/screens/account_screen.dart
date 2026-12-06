@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -53,7 +55,10 @@ class AccountScreen extends StatelessWidget {
               },
             ),
           const Divider(),
-          if (isDesktop)
+          if (Platform.isMacOS)
+            // 沙盒回傳的是容器裡的路徑（指向真正的「下載項目」的捷徑），直接寫名稱比較看得懂。
+            const ListTile(leading: Icon(Icons.folder_outlined), title: Text('下載到'), subtitle: Text('「下載項目」資料夾'))
+          else if (isDesktop)
             FutureBuilder<String>(
               future: downloadFolder(chosen: state.downloadDir),
               builder: (context, snapshot) => ListTile(

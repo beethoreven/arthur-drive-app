@@ -86,7 +86,8 @@ Future<String> downloadFolder({String? chosen}) async {
       return fallback.path;
     }
   }
-  if (chosen != null) return chosen;
+  // Mac 的沙盒裡，自己選的資料夾在 App 重開後就沒有權限（要 security-scoped bookmark），所以 Mac 一律用「下載項目」。
+  if (chosen != null && !Platform.isMacOS) return chosen;
   final downloads = await getDownloadsDirectory();
   return (downloads ?? await getApplicationDocumentsDirectory()).path;
 }

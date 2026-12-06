@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../widgets/common.dart';
@@ -62,6 +64,14 @@ class _LoginScreenState extends State<LoginScreen> {
                         : const Icon(Icons.login),
                     label: const Text('用 Google 帳號登入'),
                   ),
+                  if (_busy && !(Platform.isAndroid || Platform.isIOS)) ...[
+                    const SizedBox(height: 12),
+                    const Text('請在瀏覽器裡選帳號並完成登入。', textAlign: TextAlign.center),
+                    TextButton(
+                      onPressed: () => AppScope.of(context, listen: false).cancelSignIn(),
+                      child: const Text('取消（換帳號或重來）'),
+                    ),
+                  ],
                   if (_error != null) ...[
                     const SizedBox(height: 12),
                     Text(_error!, style: TextStyle(color: theme.colorScheme.error), textAlign: TextAlign.center),

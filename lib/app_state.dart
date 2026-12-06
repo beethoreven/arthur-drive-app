@@ -247,11 +247,19 @@ class AppState extends ChangeNotifier {
     } on LoginProblem catch (e) {
       return e.message;
     } on ArthurDriveException catch (e) {
+      // 服務拒絕（例如這個帳號沒有被分享任何東西）：登出 Google，下次才選得到別的帳號。
+      await googleSignOut();
       return e.message;
     } on OfflineException catch (e) {
       return '阿舍雲現在不在線上（${e.message}），稍後再試。';
+    } on Object catch (e) {
+      // 其他任何錯誤都要回到登入畫面並說原因，不能讓畫面一直等。
+      return '登入失敗：$e';
     }
   }
+
+  /// 取消正在等瀏覽器的登入（桌面版）。
+  void cancelSignIn() => cancelGoogleLogin();
 
   Future<void> signOut() async {
     _abandonReauth();
