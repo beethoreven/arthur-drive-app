@@ -6,6 +6,7 @@
 # 環境變數：
 #   DESKTOP_CLIENT_ID, DESKTOP_CLIENT_SECRET  Google OAuth「電腦版應用程式」用戶端（必填）
 #   FLUTTER                                   要用的 flutter 指令（預設 fvm flutter，版本照 .fvmrc）
+#   SKIP_LAUNCH_CHECK=1                       不做封裝前的啟動檢查（沒有登入畫面的環境才用）
 #
 # 從哪裡執行都可以：packaging/macos/build_dmg.sh
 #
@@ -58,6 +59,22 @@ fi
 if [ ! -x "$EXECUTABLE" ]; then
   echo "找不到能執行的執行檔：${EXECUTABLE}"
   exit 1
+fi
+# 實際啟動一次：建置成功不代表打得開（缺動態函式庫、簽章或權限設定錯誤時，一啟動就閃退）。
+# 撐過 LAUNCH_WAIT 秒還活著就算有起來，檢查完關掉。
+LAUNCH_WAIT=8
+if [ "${SKIP_LAUNCH_CHECK:-}" != "1" ]; then
+  echo "==> 啟動檢查（${LAUNCH_WAIT} 秒）"
+  "$EXECUTABLE" >/dev/null 2>&1 &
+  LAUNCHED=$!
+  sleep "$LAUNCH_WAIT"
+  if ! kill -0 "$LAUNCHED" 2>/dev/null; then
+    wait "$LAUNCHED" || true
+    echo "App 啟動後 ${LAUNCH_WAIT} 秒內就結束了（閃退）：${EXECUTABLE}"
+    exit 1
+  fi
+  kill "$LAUNCHED" 2>/dev/null || true
+  wait "$LAUNCHED" 2>/dev/null || true
 fi
 ln -s /Applications "$STAGING/Applications"
 cp "$PACKAGING/dmg-readme.txt" "$STAGING/請先看我 - 安裝說明.txt"
