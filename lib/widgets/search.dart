@@ -6,6 +6,9 @@ import 'common.dart';
 /// 服務接受的搜尋字數上限。
 const maxSearchLength = 200;
 
+/// 一次最多列幾筆（跟服務一樣；被分享的人最上層合併好幾個分享的結果時也照這個數）。
+const searchLimit = 200;
+
 /// 名稱是否含有過濾的字（轉成 NFC、不分大小寫；跟服務的搜尋同一套比法）。
 bool nameMatches(String name, String filter) {
   final f = normalizeName(filter).toLowerCase();
@@ -128,13 +131,6 @@ class SearchResultsView extends StatelessWidget {
     } else {
       final divider = Divider(height: 1, thickness: 1, color: theme.colorScheme.outlineVariant);
       body = CustomScrollView(slivers: [
-        for (final problem in problems)
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(problem, style: TextStyle(color: theme.colorScheme.error)),
-            ),
-          ),
         if (hits.isEmpty)
           const SliverToBoxAdapter(child: Padding(padding: EdgeInsets.only(top: 80), child: Center(child: Text('沒有找到'))))
         else
@@ -153,7 +149,15 @@ class SearchResultsView extends StatelessWidget {
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text('結果太多，只列出前 200 筆；請把字打得更完整，或到下一層資料夾再找', style: small),
+              child: Text('結果太多，只列出前 $searchLimit 筆；請把字打得更完整，或到下一層資料夾再找', style: small),
+            ),
+          ),
+        // 合併好幾個分享時，沒找成的寫在最下面。
+        for (final problem in problems)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(problem, style: TextStyle(color: theme.colorScheme.error)),
             ),
           ),
         const SliverToBoxAdapter(child: SizedBox(height: 24)),

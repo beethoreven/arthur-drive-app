@@ -37,6 +37,201 @@ class _Act {
   final int group;
 }
 
+RelativeRect rectOfBox(BuildContext context, RenderBox box) {
+  final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  final topLeft = box.localToGlobal(Offset.zero, ancestor: overlay);
+  return RelativeRect.fromRect(topLeft & box.size, Offset.zero & overlay.size);
+}
+
+RelativeRect _pointRect(BuildContext context, Offset global) {
+  final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  final local = overlay.globalToLocal(global);
+  return RelativeRect.fromRect(local & const Size(1, 1), Offset.zero & overlay.size);
+}
+
+RelativeRect _centerRect(BuildContext context) {
+  final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+  return RelativeRect.fromRect(overlay.size.center(Offset.zero) & const Size(1, 1), Offset.zero & overlay.size);
+}
+
+/// 桌面：在 at 的位置（⋮、右鍵、按鈕）跳出小選單。手機：精簡的底部選單（開著時呼叫 sheetOpen）。
+Future<void> _showActs(
+  BuildContext context,
+  List<_Act> acts, {
+  RelativeRect? at,
+  String? title,
+  String? subtitle,
+  ValueChanged<bool>? sheetOpen,
+}) async {
+  final theme = Theme.of(context);
+  int? chosen;
+  if (isDesktop) {
+    final items = <PopupMenuEntry<int>>[];
+    for (var i = 0; i < acts.length; i++) {
+      if (i > 0 && acts[i].group != acts[i - 1].group) items.add(const PopupMenuDivider());
+      final act = acts[i];
+      final color = act.destructive ? theme.colorScheme.error : null;
+      items.add(PopupMenuItem<int>(
+        value: i,
+        height: 40,
+        child: Row(children: [
+          Icon(act.icon, size: 20, color: color),
+          const SizedBox(width: 12),
+          Text(act.label, style: TextStyle(color: color)),
+        ]),
+      ));
+    }
+    chosen = await showMenu<int>(context: context, position: at ?? _centerRect(context), items: items);
+  } else {
+    sheetOpen?.call(true);
+    chosen = await showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (title != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleSmall),
+                if (subtitle != null) Text(subtitle, style: theme.textTheme.bodySmall),
+              ]),
+            ),
+          for (var i = 0; i < acts.length; i++) ...[
+            if (i > 0 && acts[i].group != acts[i - 1].group) const Divider(height: 8, indent: 20, endIndent: 20),
+            ListTile(
+              dense: true,
+              visualDensity: VisualDensity.compact,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+              leading: Icon(acts[i].icon, size: 20, color: acts[i].destructive ? theme.colorScheme.error : null),
+              title: Text(acts[i].label, style: TextStyle(color: acts[i].destructive ? theme.colorScheme.error : null)),
+              onTap: () => Navigator.pop(sheet, i),
+            ),
+          ],
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+    sheetOpen?.call(false);
+  }
+  if (chosen != null && context.mounted) acts[chosen].onTap();
+}
+
+/// 一項的動作（清單、搜尋結果、被分享的人最上層的搜尋結果共用），照權限列出；改名、搬移、刪除之後呼叫 onChanged。
+class EntryMenu {
+  EntryMenu({
+    required this.context,
+    required this.space,
+    required this.role,
+    required this.onChanged,
+    required this.onOpen,
+    this.onOpenFolder,
+    this.sheetOpen,
+  });
+
+  final BuildContext context;
+  final Space space;
+  final Role role;
+  final VoidCallback onChanged;
+
+  /// 預覽（檔案）或打開（資料夾）。
+  final ValueChanged<Entry> onOpen;
+
+  /// 搜尋結果才有：「打開所在資料夾」。
+  final ValueChanged<String>? onOpenFolder;
+  final ValueChanged<bool>? sheetOpen;
+
+  /// 位置的開頭：擁有者「阿舍雲端硬碟」、被分享的人「阿舍雲端硬碟 / 分享名稱」、經由連結的人從連結的名稱開始。
+  List<String> get rootParts => space.id == 'link' ? [space.name] : [driveRootName, if (space.id != 'drive') space.name];
+
+  String placeOf(String folder) => [...rootParts, ...splitPath(folder)].join(' / ');
+
+  Future<void> download(Entry entry) async {
+    final state = AppScope.of(context, listen: false);
+    final folder = await downloadFolder(chosen: state.downloadDir);
+    final target = await uniquePath(folder, entry.name);
+    state.queue.addDownload(
+      space: space.id,
+      spaceName: space.name,
+      remotePath: entry.path,
+      localPath: target,
+      link: state.linkCode,
+    );
+    if (context.mounted) showSnack(context, '已加入下載：${entry.name}');
+  }
+
+  Future<void> copyLink(String path) async {
+    final state = AppScope.of(context, listen: false);
+    final route = DriveRoute(link: state.linkCode, space: state.linkCode == null ? space.id : null, path: path);
+    await Clipboard.setData(ClipboardData(text: '$webUrl#${route.toFragment()}'));
+    if (context.mounted) showSnack(context, '已複製網址');
+  }
+
+  Future<void> rename(Entry entry) async {
+    final state = AppScope.of(context, listen: false);
+    final name = await askText(context, '改名', initial: entry.name, validate: (v) => checkName(normalizeName(v)));
+    if (name == null || name == entry.name || !context.mounted) return;
+    final ok = await guarded(context, () => state.client.rename(space.id, entry.path, normalizeName(name)));
+    if (ok != null) onChanged();
+  }
+
+  Future<void> move(Entry entry) async {
+    final state = AppScope.of(context, listen: false);
+    final target = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => FolderPicker(space: space, start: parentPath(entry.path), moving: entry.path)),
+    );
+    if (target == null || target == parentPath(entry.path) || !context.mounted) return;
+    final ok = await guarded(context, () => state.client.move(space.id, entry.path, target));
+    if (ok != null) {
+      onChanged();
+      if (context.mounted) showSnack(context, '已搬到「${placeOf(target)}」');
+    }
+  }
+
+  Future<void> delete(Entry entry) async {
+    final state = AppScope.of(context, listen: false);
+    final what = entry.isDir ? '資料夾「${entry.name}」和裡面所有的東西' : '「${entry.name}」';
+    final ok = await confirm(context, '刪除', '要刪除$what嗎？\n刪除的東西會進阿舍雲的垃圾桶，擁有者可以救回。',
+        ok: '刪除', destructive: true);
+    if (!ok || !context.mounted) return;
+    final done = await guarded(context, () async {
+      await state.client.delete(space.id, entry.path);
+      return true;
+    });
+    if (done != null) onChanged();
+  }
+
+  void folderInfo(Entry entry) {
+    final state = AppScope.of(context, listen: false);
+    showDialog<void>(
+      context: context,
+      builder: (_) => _FolderInfoDialog(
+        entry: entry,
+        location: placeOf(parentPath(entry.path)),
+        stats: state.client.stats(space.id, entry.path),
+      ),
+    );
+  }
+
+  List<_Act> _actionsFor(Entry entry) => [
+        if (!entry.isDir && entry.preview != null && entry.preview != PreviewKind.video)
+          _Act(Icons.visibility_outlined, '預覽', () => onOpen(entry)),
+        if (entry.isDir) _Act(Icons.folder_open, '打開', () => onOpen(entry)),
+        if (!entry.isDir) _Act(Icons.download_outlined, '下載', () => download(entry)),
+        _Act(Icons.link, '複製網址', () => copyLink(entry.path)),
+        if (onOpenFolder != null)
+          _Act(Icons.drive_folder_upload_outlined, '打開所在資料夾', () => onOpenFolder!(parentPath(entry.path))),
+        if (entry.isDir) _Act(Icons.info_outline, '資料夾資訊', () => folderInfo(entry)),
+        if (role.canManage) _Act(Icons.drive_file_rename_outline, '改名', () => rename(entry), group: 1),
+        if (role.canManage) _Act(Icons.drive_file_move_outline, '搬到…', () => move(entry), group: 1),
+        if (role.canWrite) _Act(Icons.delete_outline, '刪除', () => delete(entry), destructive: true, group: 2),
+      ];
+
+  Future<void> show(Entry entry, {RelativeRect? at, String? subtitle}) =>
+      _showActs(context, _actionsFor(entry), at: at, title: entry.name, subtitle: subtitle, sheetOpen: sheetOpen);
+}
+
 /// 一個資料夾的內容：瀏覽、預覽、下載、上傳（含拖曳）、新增資料夾、改名、搬移、刪除（照權限）。
 class BrowserScreen extends StatefulWidget {
   const BrowserScreen({super.key, required this.space, required this.path, this.isRoot = false});
@@ -181,11 +376,19 @@ class _BrowserScreenState extends State<BrowserScreen> {
     });
   }
 
+  /// Ctrl／⌘＋F：跳到搜尋框。
+  void _focusSearch() {
+    if (!(_listing?.isDir ?? false)) return;
+    setState(() => _searchOpen = true);
+    _searchFocus.requestFocus();
+  }
+
   SearchHit _hitFor(Entry entry) => SearchHit(widget.space, entry, locationOf(entry.path, base: widget.path));
 
   /// 換資料夾就結束搜尋。
   void _openFolder(String path) {
     if (_searching) _endSearch();
+    if (_selecting) _clearSelection();
     if (path == widget.path) return;
     Navigator.push(context, MaterialPageRoute<void>(builder: (_) => BrowserScreen(space: widget.space, path: path)));
   }
@@ -200,22 +403,31 @@ class _BrowserScreenState extends State<BrowserScreen> {
     }
   }
 
-  void _showHitActions(SearchHit hit, {RenderBox? button}) {
-    final entry = hit.entry;
-    final acts = [
-      if (entry.isDir) _Act(Icons.folder_open, '打開', () => _openHit(hit)),
-      if (!entry.isDir && entry.preview != null && entry.preview != PreviewKind.video)
-        _Act(Icons.visibility_outlined, '預覽', () => _openHit(hit)),
-      if (!entry.isDir) _Act(Icons.download_outlined, '下載', () => _download(entry)),
-      _Act(Icons.drive_folder_upload_outlined, '打開所在資料夾', () => _openFolder(parentPath(entry.path))),
-      if (entry.isDir) _Act(Icons.info_outline, '資料夾資訊', () => _folderInfo(entry)),
-    ];
-    if (isDesktop) {
-      _popupMenu(acts, button == null ? _centerRect() : _rectOf(button));
-    } else {
-      _bottomSheet(acts, title: entry.name, subtitle: hit.location);
-    }
+  /// 改名、搬移、刪除之後：重新讀清單，搜尋中的話也重新搜尋一次。
+  void _changed() {
+    unawaited(_load());
+    if (_searching) unawaited(_runSearch(_searchQuery!));
   }
+
+  /// 一項的選單；搜尋結果的多一個「打開所在資料夾」。
+  EntryMenu _menuFor({bool fromSearch = false}) => EntryMenu(
+        context: context,
+        space: widget.space,
+        role: _role,
+        onChanged: _changed,
+        onOpen: fromSearch ? (entry) => _openHit(_hitFor(entry)) : _open,
+        onOpenFolder: fromSearch ? _openFolder : null,
+        sheetOpen: (open) {
+          if (mounted) setState(() => _sheetOpen = open);
+        },
+      );
+
+  void _showActions(Entry entry, {RelativeRect? at}) => _menuFor().show(entry, at: at, subtitle: _describe(entry));
+
+  void _showHitActions(SearchHit hit, {RenderBox? button}) =>
+      _menuFor(fromSearch: true).show(hit.entry, at: button == null ? null : rectOfBox(context, button), subtitle: hit.location);
+
+  void _download(Entry entry) => _menuFor().download(entry);
 
   Widget _searchView() {
     final results = _searchResults;
@@ -371,39 +583,18 @@ class _BrowserScreenState extends State<BrowserScreen> {
     }
   }
 
-  void _folderInfo(Entry entry) {
-    final state = AppScope.of(context, listen: false);
-    final location = [driveRootName, if (!_isDrive) widget.space.name, ...splitPath(parentPath(entry.path))].join(' / ');
-    showDialog<void>(
-      context: context,
-      builder: (_) => _FolderInfoDialog(entry: entry, location: location, stats: state.client.stats(widget.space.id, entry.path)),
-    );
-  }
-
   // ------------------------------------------------------------ 動作
 
   void _open(Entry entry) {
     if (entry.isDir) {
+      // 換資料夾就結束選取。
+      if (_selecting) _clearSelection();
       Navigator.push(context, MaterialPageRoute<void>(builder: (_) => BrowserScreen(space: widget.space, path: entry.path)));
     } else if (entry.preview != null && entry.preview != PreviewKind.video) {
       Navigator.push(context, MaterialPageRoute<void>(builder: (_) => PreviewScreen(space: widget.space, entry: entry)));
     } else {
       _showActions(entry);
     }
-  }
-
-  Future<void> _download(Entry entry) async {
-    final state = AppScope.of(context, listen: false);
-    final folder = await downloadFolder(chosen: state.downloadDir);
-    final target = await uniquePath(folder, entry.name);
-    state.queue.addDownload(
-      space: widget.space.id,
-      spaceName: widget.space.name,
-      remotePath: entry.path,
-      localPath: target,
-      link: state.linkCode,
-    );
-    if (mounted) showSnack(context, '已加入下載：${entry.name}');
   }
 
   Future<void> _upload({bool folder = false}) async {
@@ -568,67 +759,6 @@ class _BrowserScreenState extends State<BrowserScreen> {
     if (ok != null) unawaited(_load());
   }
 
-  Future<void> _rename(Entry entry) async {
-    final state = AppScope.of(context, listen: false);
-    final name = await askText(context, '改名', initial: entry.name, validate: (v) => checkName(normalizeName(v)));
-    if (name == null || name == entry.name || !mounted) return;
-    final ok = await guarded(context, () => state.client.rename(widget.space.id, entry.path, normalizeName(name)));
-    if (ok != null) unawaited(_load());
-  }
-
-  Future<void> _move(Entry entry) async {
-    final state = AppScope.of(context, listen: false);
-    final target = await Navigator.push<String>(
-      context,
-      MaterialPageRoute(builder: (_) => FolderPicker(space: widget.space, start: parentPath(entry.path), moving: entry.path)),
-    );
-    if (target == null || target == parentPath(entry.path) || !mounted) return;
-    final ok = await guarded(context, () => state.client.move(widget.space.id, entry.path, target));
-    if (ok != null) {
-      unawaited(_load());
-      if (mounted) showSnack(context, '已搬到「${[_isDrive ? driveRootName : widget.space.name, ...splitPath(target)].join(' / ')}」');
-    }
-  }
-
-  Future<void> _delete(Entry entry) async {
-    final state = AppScope.of(context, listen: false);
-    final what = entry.isDir ? '資料夾「${entry.name}」和裡面所有的東西' : '「${entry.name}」';
-    final ok = await confirm(context, '刪除', '要刪除$what嗎？\n刪除的東西會進阿舍雲的垃圾桶，擁有者可以救回。',
-        ok: '刪除', destructive: true);
-    if (!ok || !mounted) return;
-    final done = await guarded(context, () async {
-      await state.client.delete(widget.space.id, entry.path);
-      return true;
-    });
-    if (done != null) unawaited(_load());
-  }
-
-  Future<void> _copyLink(Entry? entry) async {
-    final state = AppScope.of(context, listen: false);
-    final route = DriveRoute(
-      link: state.linkCode,
-      space: state.linkCode == null ? widget.space.id : null,
-      path: entry?.path ?? widget.path,
-    );
-    await Clipboard.setData(ClipboardData(text: '$webUrl#${route.toFragment()}'));
-    if (mounted) showSnack(context, '已複製網址');
-  }
-
-  List<_Act> _actionsFor(Entry entry) {
-    final role = _role;
-    return [
-      if (!entry.isDir && entry.preview != null && entry.preview != PreviewKind.video)
-        _Act(Icons.visibility_outlined, '預覽', () => _open(entry)),
-      if (entry.isDir) _Act(Icons.folder_open, '打開', () => _open(entry)),
-      if (!entry.isDir) _Act(Icons.download_outlined, '下載', () => _download(entry)),
-      _Act(Icons.link, '複製網址', () => _copyLink(entry)),
-      if (entry.isDir) _Act(Icons.info_outline, '資料夾資訊', () => _folderInfo(entry)),
-      if (role.canManage) _Act(Icons.drive_file_rename_outline, '改名', () => _rename(entry), group: 1),
-      if (role.canManage) _Act(Icons.drive_file_move_outline, '搬到…', () => _move(entry), group: 1),
-      if (role.canWrite) _Act(Icons.delete_outline, '刪除', () => _delete(entry), destructive: true, group: 2),
-    ];
-  }
-
   List<_Act> get _addActions => [
         _Act(Icons.upload_file, '上傳檔案', () => _upload()),
         // 手機不做上傳資料夾（Android 讀不到選到的資料夾的路徑）。
@@ -637,96 +767,16 @@ class _BrowserScreenState extends State<BrowserScreen> {
       ];
 
   /// 桌面：在 ⋮ 旁邊（或滑鼠右鍵的位置）跳出小選單。手機：精簡的底部選單。
-  void _showActions(Entry entry, {RelativeRect? at}) {
-    final acts = _actionsFor(entry);
-    if (isDesktop) {
-      _popupMenu(acts, at ?? _centerRect());
-    } else {
-      _bottomSheet(acts, title: entry.name, subtitle: _describe(entry));
-    }
-  }
-
   void _showAddMenu() {
     final acts = _addActions;
     if (isDesktop) {
       final box = _addKey.currentContext?.findRenderObject() as RenderBox?;
-      _popupMenu(acts, box == null ? _centerRect() : _rectOf(box));
+      _showActs(context, acts, at: box == null ? null : rectOfBox(context, box));
     } else {
-      _bottomSheet(acts);
+      _showActs(context, acts, sheetOpen: (open) {
+        if (mounted) setState(() => _sheetOpen = open);
+      });
     }
-  }
-
-  RelativeRect _rectOf(RenderBox box) {
-    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
-    final topLeft = box.localToGlobal(Offset.zero, ancestor: overlay);
-    return RelativeRect.fromRect(topLeft & box.size, Offset.zero & overlay.size);
-  }
-
-  RelativeRect _pointRect(Offset global) {
-    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
-    final local = overlay.globalToLocal(global);
-    return RelativeRect.fromRect(local & const Size(1, 1), Offset.zero & overlay.size);
-  }
-
-  RelativeRect _centerRect() {
-    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
-    return RelativeRect.fromRect(overlay.size.center(Offset.zero) & const Size(1, 1), Offset.zero & overlay.size);
-  }
-
-  Future<void> _popupMenu(List<_Act> acts, RelativeRect position) async {
-    final theme = Theme.of(context);
-    final items = <PopupMenuEntry<int>>[];
-    for (var i = 0; i < acts.length; i++) {
-      if (i > 0 && acts[i].group != acts[i - 1].group) items.add(const PopupMenuDivider());
-      final act = acts[i];
-      final color = act.destructive ? theme.colorScheme.error : null;
-      items.add(PopupMenuItem<int>(
-        value: i,
-        height: 40,
-        child: Row(children: [
-          Icon(act.icon, size: 20, color: color),
-          const SizedBox(width: 12),
-          Text(act.label, style: TextStyle(color: color)),
-        ]),
-      ));
-    }
-    final chosen = await showMenu<int>(context: context, position: position, items: items);
-    if (chosen != null && mounted) acts[chosen].onTap();
-  }
-
-  Future<void> _bottomSheet(List<_Act> acts, {String? title, String? subtitle}) async {
-    final theme = Theme.of(context);
-    setState(() => _sheetOpen = true);
-    final chosen = await showModalBottomSheet<int>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheet) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (title != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleSmall),
-                if (subtitle != null) Text(subtitle, style: theme.textTheme.bodySmall),
-              ]),
-            ),
-          for (var i = 0; i < acts.length; i++) ...[
-            if (i > 0 && acts[i].group != acts[i - 1].group) const Divider(height: 8, indent: 20, endIndent: 20),
-            ListTile(
-              dense: true,
-              visualDensity: VisualDensity.compact,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-              leading: Icon(acts[i].icon, size: 20, color: acts[i].destructive ? theme.colorScheme.error : null),
-              title: Text(acts[i].label, style: TextStyle(color: acts[i].destructive ? theme.colorScheme.error : null)),
-              onTap: () => Navigator.pop(sheet, i),
-            ),
-          ],
-          const SizedBox(height: 8),
-        ]),
-      ),
-    );
-    if (mounted) setState(() => _sheetOpen = false);
-    if (chosen != null && mounted) acts[chosen].onTap();
   }
 
   String _describe(Entry entry) {
@@ -866,12 +916,19 @@ class _BrowserScreenState extends State<BrowserScreen> {
     );
     return PopScope(
       // 選取中按返回鍵＝取消選取，不離開這一頁。
-      canPop: !widget.isRoot && !selecting,
+      canPop: !widget.isRoot && !selecting && !_searching,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _selecting) _clearSelection();
+        if (didPop) return;
+        if (_selecting) {
+          _clearSelection();
+        } else if (_searching) {
+          _endSearch(); // 搜尋結果按返回＝回到清單，不離開這個資料夾
+        }
       },
       child: CallbackShortcuts(
         bindings: {
+          const SingleActivator(LogicalKeyboardKey.keyF, control: true): _focusSearch,
+          const SingleActivator(LogicalKeyboardKey.keyF, meta: true): _focusSearch,
           const SingleActivator(LogicalKeyboardKey.escape): () {
             if (_selecting) {
               _clearSelection();
@@ -973,7 +1030,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
                 }
                 final entry = entries[wide ? i - 1 : i];
                 return GestureDetector(
-                  onSecondaryTapDown: isDesktop ? (d) => _showActions(entry, at: _pointRect(d.globalPosition)) : null,
+                  onSecondaryTapDown: isDesktop && !_selecting ? (d) => _showActions(entry, at: _pointRect(context, d.globalPosition)) : null,
                   child: _EntryRow(
                     entry: entry,
                     wide: wide,
@@ -982,7 +1039,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
                     onTap: () => _rowTap(entry, entries),
                     // 手機長按：能選的話進入選取模式，不然打開動作選單。
                     onLongPress: isDesktop ? null : () => _canSelect ? _toggle(entry) : _showActions(entry),
-                    onMore: (button) => _showActions(entry, at: isDesktop ? _rectOf(button) : null),
+                    // 選取模式裡每列的 ⋮ 收起來（動作改從上面的選取列做）。
+                    onMore: _selecting ? null : (button) => _showActions(entry, at: isDesktop ? rectOfBox(context, button) : null),
                     checkbox: checkbox,
                     selected: _selected.contains(entry.path),
                     alwaysShowCheck: _selecting || !isDesktop,
@@ -1216,7 +1274,12 @@ class _FolderInfoDialog extends StatelessWidget {
               if (failed)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
-                  child: Text('算不出大小：${describeError(snapshot.error!)}', style: TextStyle(color: theme.colorScheme.error)),
+                  child: Text(
+                    snapshot.error is OfflineException && (snapshot.error! as OfflineException).reason == OfflineReason.timeout
+                        ? '算不出來：花太久了'
+                        : '算不出來：${describeError(snapshot.error!)}',
+                    style: TextStyle(color: theme.colorScheme.error),
+                  ),
                 ),
             ]);
           },

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:arthur_drive/arthur_drive.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -74,7 +76,7 @@ class _SharedWithMeState extends State<_SharedWithMe> {
           state.client.search(space.id, '', query).then<Object?>((r) => r, onError: (Object e) => e),
     ]);
     if (!mounted || generation != _generation) return;
-    final hits = <SearchHit>[];
+    var hits = <SearchHit>[];
     final problems = <String>[];
     var truncated = false;
     for (var i = 0; i < spaces.length; i++) {
@@ -93,6 +95,14 @@ class _SharedWithMeState extends State<_SharedWithMe> {
         if (reply is OfflineException) state.reportOffline(reply);
         problems.add('「${space.name}」找不了：${describeError(reply)}');
       }
+    }
+    // 合併：淺的先列（照路徑的層數），同一層照原本的順序；總共最多 200 筆。
+    final order = [for (var i = 0; i < hits.length; i++) (i, splitPath(hits[i].entry.path).length)];
+    order.sort((a, b) => a.$2 != b.$2 ? a.$2.compareTo(b.$2) : a.$1.compareTo(b.$1));
+    hits = [for (final (i, _) in order) hits[i]];
+    if (hits.length > searchLimit) {
+      hits = hits.sublist(0, searchLimit);
+      truncated = true;
     }
     setState(() {
       _hits = hits;
@@ -129,48 +139,27 @@ class _SharedWithMeState extends State<_SharedWithMe> {
     }
   }
 
-  Future<void> _hitActions(SearchHit hit, RenderBox button) async {
-    final entry = hit.entry;
-    final acts = <(IconData, String, VoidCallback)>[
-      (entry.isDir ? Icons.folder_open : Icons.open_in_new, entry.isDir ? '打開' : '打開這個檔案', () => _openHit(hit)),
-      if (!hit.space.isFile)
-        (Icons.drive_folder_upload_outlined, '打開所在資料夾', () => _openSpace(hit.space, parentPath(entry.path))),
-    ];
-    int? chosen;
-    if (isDesktop) {
-      final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
-      final topLeft = button.localToGlobal(Offset.zero, ancestor: overlay);
-      chosen = await showMenu<int>(
-        context: context,
-        position: RelativeRect.fromRect(topLeft & button.size, Offset.zero & overlay.size),
-        items: [
-          for (var i = 0; i < acts.length; i++)
-            PopupMenuItem<int>(
-              value: i,
-              height: 40,
-              child: Row(children: [Icon(acts[i].$1, size: 20), const SizedBox(width: 12), Text(acts[i].$2)]),
-            ),
-        ],
-      );
-    } else {
-      chosen = await showModalBottomSheet<int>(
-        context: context,
-        showDragHandle: true,
-        builder: (sheet) => SafeArea(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            for (var i = 0; i < acts.length; i++)
-              ListTile(
-                dense: true,
-                leading: Icon(acts[i].$1, size: 20),
-                title: Text(acts[i].$2),
-                onTap: () => Navigator.pop(sheet, i),
-              ),
-            const SizedBox(height: 8),
-          ]),
-        ),
-      );
-    }
-    if (chosen != null && mounted) acts[chosen].$3();
+  void _changed() {
+    if (_searchQuery != null) unawaited(_runSearch(_searchQuery!));
+  }
+
+  /// 結果的 ⋮：跟資料夾裡一樣照權限列（整個分享就是一個檔案的，只能打開與下載），另外有「打開所在資料夾」。
+  void _hitActions(SearchHit hit, RenderBox button) {
+    final whole = hit.space.isFile;
+    EntryMenu(
+      context: context,
+      space: hit.space,
+      role: whole ? Role.viewer : hit.space.role,
+      onChanged: _changed,
+      onOpen: (_) => _openHit(hit),
+      onOpenFolder: whole ? null : (folder) => _openSpace(hit.space, folder),
+    ).show(hit.entry, at: rectOfBox(context, button), subtitle: hit.location);
+  }
+
+  void _focusSearch() {
+    if (AppScope.of(context, listen: false).spaces.isEmpty) return;
+    setState(() => _searchOpen = true);
+    _searchFocus.requestFocus();
   }
 
   @override
@@ -223,7 +212,22 @@ class _SharedWithMeState extends State<_SharedWithMe> {
         ),
       );
     }
-    return Scaffold(
+    return PopScope(
+      canPop: !_searching,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _searching) _endSearch(); // 搜尋結果按返回＝回到清單
+      },
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.keyF, control: true): _focusSearch,
+          const SingleActivator(LogicalKeyboardKey.keyF, meta: true): _focusSearch,
+          const SingleActivator(LogicalKeyboardKey.escape): () {
+            if (_searching || _filter.isNotEmpty) _endSearch();
+          },
+        },
+        child: Focus(
+          autofocus: true,
+          child: Scaffold(
       appBar: AppBar(
         title: const Text(driveRootName),
         actions: [
@@ -255,16 +259,13 @@ class _SharedWithMeState extends State<_SharedWithMe> {
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                     if (showField) ...[
-                      CallbackShortcuts(
-                        bindings: {const SingleActivator(LogicalKeyboardKey.escape): _endSearch},
-                        child: SearchField(
-                          controller: _searchText,
-                          focusNode: _searchFocus,
-                          hint: '在分享給你的項目裡找（按 Enter 連裡面一起找）',
-                          onChanged: (value) => setState(() => _filter = value),
-                          onSubmitted: _runSearch,
-                          onClear: _endSearch,
-                        ),
+                      SearchField(
+                        controller: _searchText,
+                        focusNode: _searchFocus,
+                        hint: '在分享給你的項目裡找（按 Enter 連裡面一起找）',
+                        onChanged: (value) => setState(() => _filter = value),
+                        onSubmitted: _runSearch,
+                        onClear: _endSearch,
                       ),
                       const SizedBox(height: 12),
                     ],
@@ -275,6 +276,9 @@ class _SharedWithMeState extends State<_SharedWithMe> {
             ),
           ),
         ],
+      ),
+          ),
+        ),
       ),
     );
   }
