@@ -61,9 +61,18 @@ class Background {
   void setActive(bool active, {int count = 0}) {
     if (_active == active && !active) return;
     _active = active;
-    if (Platform.isAndroid) unawaited(_android(active, count));
+    if (Platform.isAndroid && (active != _androidActive || count != _androidCount)) {
+      // 進度每 200 毫秒就會呼叫一次：件數沒變就不更新通知；前一次還沒做完時接在它後面，不重複啟動服務。
+      _androidActive = active;
+      _androidCount = count;
+      _androidChain = _androidChain.then((_) => _android(active, count));
+    }
     if (!active && _quitWhenDone) _quit();
   }
+
+  bool _androidActive = false;
+  int _androidCount = -1;
+  Future<void> _androidChain = Future<void>.value();
 
   Future<void> _android(bool active, int count) async {
     try {
