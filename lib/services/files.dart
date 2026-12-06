@@ -189,3 +189,14 @@ Future<File> previewCacheFile(String name) async {
   await folder.create(recursive: true);
   return File('${folder.path}${Platform.pathSeparator}$name');
 }
+
+/// 拖進來的某一項（檔案或資料夾）存下的存取資料：檔案就是它自己，資料夾裡的檔案用那個資料夾的。
+String? accessForPath(Map<String, String> access, String localPath) {
+  for (final entry in access.entries) {
+    final root = entry.key;
+    if (localPath == root || localPath.startsWith('$root/') || localPath.startsWith('$root${Platform.pathSeparator}')) {
+      return entry.value;
+    }
+  }
+  return null;
+}

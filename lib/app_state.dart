@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:arthur_drive/arthur_drive.dart';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
@@ -94,6 +95,7 @@ class AppState extends ChangeNotifier {
         ..token = session?.token
         ..link = code,
       schedule: () => schedule,
+      regainAccess: Platform.isMacOS ? _regainMacAccess : null,
     );
     queue.changes.listen(_onTransfers);
     client.reauthenticate = _reauthenticate;
@@ -111,6 +113,14 @@ class AppState extends ChangeNotifier {
     await queue.start();
     await boot();
   }
+
+  /// Mac 沙盒：拖進來的檔案靠拖入時存下的 security-scoped bookmark 讀；重開 App 後要用它重新取得存取權。
+  /// 同一個資料夾拖進來的檔案共用一個 bookmark，只要取一次。
+  final Map<String, Future<bool>> _macAccess = {};
+  Future<bool> _regainMacAccess(TransferJob job) => _macAccess.putIfAbsent(job.localAccess!, () async {
+        final bookmark = base64Decode(job.localAccess!);
+        return DesktopDrop.instance.startAccessingSecurityScopedResource(bookmark: bookmark);
+      });
 
   Future<void> setDownloadDir(String? path) async {
     downloadDir = path;

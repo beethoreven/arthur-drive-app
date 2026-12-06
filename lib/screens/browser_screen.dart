@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:arthur_drive/arthur_drive.dart';
@@ -661,6 +662,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
     await _queueBatch(batch);
   }
 
+  /// Mac 沙盒裡拖進來的每一項的 bookmark（base64），存進佇列：重開 App 後還沒傳的才讀得到。
+  final Map<String, String> _dropAccess = {};
+
   /// 拖進視窗的檔案與資料夾。
   Future<void> _dropped(DropDoneDetails details) async {
     final paths = <String>[];
@@ -669,16 +673,18 @@ class _BrowserScreenState extends State<BrowserScreen> {
       final bookmark = item.extraAppleBookmark;
       if (Platform.isMacOS && bookmark != null && bookmark.isNotEmpty) {
         await DesktopDrop.instance.startAccessingSecurityScopedResource(bookmark: bookmark);
+        _dropAccess[item.path] = base64Encode(bookmark);
       }
       paths.add(item.path);
     }
     final batch = await collectLocal(paths);
     if (batch.isEmpty && batch.unreadable == 0) return;
-    await _queueBatch(batch);
+    final access = {for (final p in paths) if (_dropAccess[p] != null) p: _dropAccess[p]!};
+    await _queueBatch(batch, accessFor: access.isEmpty ? null : (local) => accessForPath(access, local));
   }
 
   /// 一批上傳交給 [Uploads]：檢查同名、詢問、排進佇列都不綁在這一頁，離開這一頁也會排完。
-  Future<void> _queueBatch(UploadBatch batch) async {
+  Future<void> _queueBatch(UploadBatch batch, {String? Function(String localPath)? accessFor}) async {
     final state = AppScope.of(context, listen: false);
     await state.uploads.run(
       space: widget.space,
@@ -688,6 +694,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         if (mounted) unawaited(_load());
       },
       onQueued: (ids) => unawaited(_refreshWhenDone(state.queue, ids)),
+      accessFor: accessFor,
     );
   }
 

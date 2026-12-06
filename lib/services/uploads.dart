@@ -41,6 +41,7 @@ class Uploads extends ChangeNotifier {
     required UploadBatch batch,
     VoidCallback? onFoldersMade,
     void Function(Set<String> ids)? onQueued,
+    String? Function(String localPath)? accessFor,
   }) async {
     if (busy) {
       showRootSnack('上一批還在檢查同名的檔案，等它好了再加。', error: true);
@@ -124,6 +125,7 @@ class Uploads extends ChangeNotifier {
           link: state.linkCode,
           overwrite: overwrite,
           skipped: skip,
+          localAccess: accessFor?.call(item.localPath),
         );
         if (skip == null) added.add(job.id);
       }

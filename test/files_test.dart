@@ -69,4 +69,12 @@ void main() {
       expect(batch.emptyDirs, isEmpty);
     });
   });
+
+  test('拖進來的資料夾裡的檔案用那個資料夾的存取資料', () {
+    final root = '${dir.path}$sep相簿';
+    final access = {root: 'B1', '${dir.path}$sep單一.txt': 'B2'};
+    expect(accessForPath(access, '$root${sep}2026${sep}1.jpg'), 'B1');
+    expect(accessForPath(access, '${dir.path}$sep單一.txt'), 'B2');
+    expect(accessForPath(access, '${root}2${sep}x.jpg'), isNull, reason: '名稱開頭一樣的別的資料夾不算');
+  });
 }
