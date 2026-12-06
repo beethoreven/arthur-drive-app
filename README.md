@@ -167,9 +167,12 @@ App 打開時讀網頁上的 `version.json`（一開始就照 `android`、`windo
 - **Mac**（在 Mac 上）：
 
   ```bash
-  fvm flutter build macos --release --dart-define=DESKTOP_CLIENT_ID=<ID> --dart-define=DESKTOP_CLIENT_SECRET=<secret>
-  hdiutil create -volname "Arthur Drive" -srcfolder "build/macos/Build/Products/Release/Arthur Drive.app" -ov -format UDZO ArthurDrive-App.dmg
+  export DESKTOP_CLIENT_ID="<桌面用戶端 ID>"
+  export DESKTOP_CLIENT_SECRET="<client secret>"
+  packaging/macos/build_dmg.sh
   ```
+
+  產出 `packaging/macos/dist/ArthurDrive-App.dmg`。DMG 裡有「阿舍雲端硬碟.app」、「應用程式」捷徑、安裝說明與「解除安裝.command」。
 
 ## Part E. 發布
 
@@ -348,9 +351,12 @@ If the icon changed, regenerate it first: `powershell -NoProfile -ExecutionPolic
 - **Mac** (on a Mac):
 
   ```bash
-  fvm flutter build macos --release --dart-define=DESKTOP_CLIENT_ID=<ID> --dart-define=DESKTOP_CLIENT_SECRET=<secret>
-  hdiutil create -volname "Arthur Drive" -srcfolder "build/macos/Build/Products/Release/Arthur Drive.app" -ov -format UDZO ArthurDrive-App.dmg
+  export DESKTOP_CLIENT_ID="<desktop client ID>"
+  export DESKTOP_CLIENT_SECRET="<client secret>"
+  packaging/macos/build_dmg.sh
   ```
+
+  Produces `packaging/macos/dist/ArthurDrive-App.dmg`, containing 阿舍雲端硬碟.app, an Applications shortcut, install notes and an uninstaller (解除安裝.command).
 
 ### Part E. Releasing
 

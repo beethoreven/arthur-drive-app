@@ -1,0 +1,62 @@
+#!/bin/bash
+# 建 Mac 的安裝檔 dist/ArthurDrive-App.dmg：
+#   1. flutter build macos --release（Google 桌面用戶端從環境變數帶入，不寫進任何檔案）
+#   2. DMG 裡放「阿舍雲端硬碟.app」、「應用程式」捷徑、安裝說明、解除安裝
+#
+# 環境變數：
+#   DESKTOP_CLIENT_ID, DESKTOP_CLIENT_SECRET  Google OAuth「電腦版應用程式」用戶端（必填）
+#   FLUTTER                                   要用的 flutter 指令（預設 fvm flutter，版本照 .fvmrc）
+#
+# 從哪裡執行都可以：packaging/macos/build_dmg.sh
+#
+# .app 的名稱：Xcode 的 PRODUCT_NAME 維持 Arthur Drive（執行檔名用英數，Flutter 的建置流程
+# 也照這個名字找產物），放進 DMG 時才把資料夾改名成「阿舍雲端硬碟.app」。Finder、Dock 顯示的
+# 是資料夾名稱；選單列顯示的是 Info.plist 的 CFBundleName，兩邊都是「阿舍雲端硬碟」。
+set -euo pipefail
+# macOS 內建的 bash 3.2 在 UTF-8 語系下，"$VAR" 後面直接接全形字時會解析錯誤，固定用 C。
+export LC_ALL=C
+
+APP_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+PACKAGING="$APP_ROOT/packaging/macos"
+FLUTTER="${FLUTTER:-fvm flutter}"
+APP_NAME="阿舍雲端硬碟"
+BUILT_APP="$APP_ROOT/build/macos/Build/Products/Release/Arthur Drive.app"
+STAGING="$APP_ROOT/build/dmg-staging"
+DIST="$PACKAGING/dist"
+DMG="$DIST/ArthurDrive-App.dmg"
+
+if [ -z "${DESKTOP_CLIENT_ID:-}" ] || [ -z "${DESKTOP_CLIENT_SECRET:-}" ]; then
+  echo "請先設定 DESKTOP_CLIENT_ID 與 DESKTOP_CLIENT_SECRET（Google OAuth「電腦版應用程式」用戶端）。"
+  exit 1
+fi
+
+cd "$APP_ROOT"
+# 先清掉舊的 .app，免得建置失敗時拿到上一次的產物去封裝。
+rm -rf "$BUILT_APP"
+$FLUTTER build macos --release \
+  "--dart-define=DESKTOP_CLIENT_ID=$DESKTOP_CLIENT_ID" \
+  "--dart-define=DESKTOP_CLIENT_SECRET=$DESKTOP_CLIENT_SECRET"
+if [ ! -d "$BUILT_APP" ]; then
+  echo "找不到建好的 App：$BUILT_APP"
+  exit 1
+fi
+
+echo "==> 準備 DMG 的內容"
+rm -rf "$STAGING"
+mkdir -p "$STAGING" "$DIST"
+# ditto 會保留簽章、權限與延伸屬性，改名不影響簽章（簽章不含 .app 資料夾的名稱）。
+ditto "$BUILT_APP" "$STAGING/$APP_NAME.app"
+codesign --verify --deep --strict "$STAGING/$APP_NAME.app"
+ln -s /Applications "$STAGING/Applications"
+cp "$PACKAGING/dmg-readme.txt" "$STAGING/請先看我 - 安裝說明.txt"
+# .command 在 Finder 雙擊就會用「終端機」執行，一般使用者不用自己開終端機。
+cp "$PACKAGING/uninstall.sh" "$STAGING/解除安裝.command"
+chmod +x "$STAGING/解除安裝.command"
+
+echo "==> 封裝成 DMG"
+rm -f "$DMG"
+hdiutil create -volname "$APP_NAME" -srcfolder "$STAGING" -ov -format UDZO "$DMG"
+rm -rf "$STAGING"
+
+echo "==> 完成：$DMG"
+shasum -a 256 "$DMG"
