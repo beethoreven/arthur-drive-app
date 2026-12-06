@@ -1,5 +1,5 @@
 #!/bin/bash
-# 建 Mac 的安裝檔 dist/ArthurDrive-App.dmg：
+# 建 Mac 的安裝檔 dist/ArthurDrive-App-<版本>.dmg（版本取自 pubspec.yaml，去掉 + 後面的建置編號）：
 #   1. flutter build macos --release（Google 桌面用戶端從環境變數帶入，不寫進任何檔案）
 #   2. DMG 裡放「阿舍雲端硬碟.app」、「應用程式」捷徑、安裝說明、解除安裝
 #
@@ -30,7 +30,12 @@ APP_NAME="阿舍雲端硬碟"
 BUILT_APP="$APP_ROOT/build/macos/Build/Products/Release/Arthur Drive.app"
 STAGING="$APP_ROOT/build/dmg-staging"
 DIST="$PACKAGING/dist"
-DMG="$DIST/ArthurDrive-App.dmg"
+VERSION="$(sed -n 's/^version:[[:space:]]*\([^+[:space:]]*\).*/\1/p' "$APP_ROOT/pubspec.yaml")"
+if [ -z "$VERSION" ]; then
+  echo "讀不到 pubspec.yaml 的 version"
+  exit 1
+fi
+DMG="$DIST/ArthurDrive-App-${VERSION}.dmg"
 
 if [ -z "${DESKTOP_CLIENT_ID:-}" ] || [ -z "${DESKTOP_CLIENT_SECRET:-}" ]; then
   echo "請先設定 DESKTOP_CLIENT_ID 與 DESKTOP_CLIENT_SECRET（Google OAuth「電腦版應用程式」用戶端）。"
@@ -101,7 +106,7 @@ cp "$PACKAGING/uninstall.sh" "$STAGING/解除安裝.command"
 chmod +x "$STAGING/解除安裝.command"
 
 echo "==> 封裝成 DMG"
-rm -f "$DMG"
+rm -f "$DIST"/ArthurDrive-App*.dmg  # 連舊版本的一起清掉，dist 裡只留這次建的
 hdiutil create -volname "$APP_NAME" -srcfolder "$STAGING" -ov -format UDZO "$DMG"
 rm -rf "$STAGING"
 
