@@ -19,7 +19,7 @@ enum SortBy { name, mtime, size, type }
 /// 寬度 720 以下把類型、時間、大小縮到檔名下面那一行。
 const double _maxContentWidth = 1120;
 const double _narrowWidth = 720;
-const double _typeColumn = 150, _mtimeColumn = 160, _sizeColumn = 96, _moreColumn = 44;
+const double _typeColumn = 150, _mtimeColumn = 160, _sizeColumn = 96, _moreColumn = 44, _checkColumn = 40;
 
 /// 空間裡的路徑拆成一層一層（空字串＝最上層）。
 List<String> splitPath(String path) => path.split('/').where((s) => s.isNotEmpty).toList();
@@ -62,6 +62,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
   // 手機的底部選單開著時把「新增」收起來，不讓選單蓋住它。
   bool _sheetOpen = false;
   final _addKey = GlobalKey();
+  // 批次選取（目前只用來刪除）：選了的項目的路徑；Shift＋點從 _anchor 連選到點的那一項。
+  final _selected = <String>{};
+  String? _anchor;
 
   @override
   void initState() {
@@ -81,6 +84,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
         _listing = listing;
         _error = null;
         _loading = false;
+        // 重新讀過之後已經不在的項目不再算選了。
+        _selected.retainWhere((path) => listing.entries.any((e) => e.path == path));
+        if (_selected.isEmpty) _anchor = null;
       });
     } on Object catch (e) {
       if (e is OfflineException) state.reportOffline(e);
@@ -106,6 +112,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   bool get _canUpload => _role.canWrite && (_listing?.isDir ?? !widget.space.isFile);
 
+  /// 只有能寫入的人（擁有者、編輯）能批次選取；只能檢視的人不顯示勾選框。
+  bool get _canSelect => _role.canWrite && (_listing?.isDir ?? false);
+
+  bool get _selecting => _selected.isNotEmpty;
+
   List<Entry> get _sorted {
     final entries = List<Entry>.of(_listing?.entries ?? const []);
     int byField(Entry a, Entry b) => switch (_sort) {
@@ -130,6 +141,129 @@ class _BrowserScreenState extends State<BrowserScreen> {
           _descending = value == SortBy.mtime || value == SortBy.size;
         }
       });
+
+  // ------------------------------------------------------------ 選取
+
+  void _toggle(Entry entry) => setState(() {
+        if (!_selected.remove(entry.path)) _selected.add(entry.path);
+        _anchor = entry.path;
+      });
+
+  void _clearSelection() => setState(() {
+        _selected.clear();
+        _anchor = null;
+      });
+
+  void _selectAll() => setState(() => _selected.addAll(_sorted.map((e) => e.path)));
+
+  /// Shift＋點：從上一次點的那一項連選到這一項（照畫面上的順序）。
+  void _selectRange(Entry entry, List<Entry> order) {
+    final from = order.indexWhere((e) => e.path == _anchor);
+    final to = order.indexOf(entry);
+    if (from < 0 || to < 0) return _toggle(entry);
+    setState(() {
+      for (var i = from < to ? from : to; i <= (from < to ? to : from); i++) {
+        _selected.add(order[i].path);
+      }
+    });
+  }
+
+  /// 點一列：桌面 Ctrl／⌘＋點多選、Shift＋點連選，其他照舊打開；手機在選取模式裡點一下＝勾選／取消。
+  void _rowTap(Entry entry, List<Entry> order) {
+    if (_canSelect) {
+      final keys = HardwareKeyboard.instance;
+      if (isDesktop && keys.isShiftPressed && _anchor != null) return _selectRange(entry, order);
+      if (isDesktop && (keys.isControlPressed || keys.isMetaPressed)) return _toggle(entry);
+      if (!isDesktop && _selecting) return _toggle(entry);
+    }
+    _open(entry);
+  }
+
+  /// 刪除選了的項目：先確認，逐項刪除並顯示進度；有失敗不中斷，最後一起說。
+  Future<void> _deleteSelected() async {
+    final state = AppScope.of(context, listen: false);
+    final targets = _sorted.where((e) => _selected.contains(e.path)).toList();
+    if (targets.isEmpty) return;
+    final folders = targets.where((e) => e.isDir).length;
+    final files = targets.length - folders;
+    final kinds = [if (folders > 0) '$folders 個資料夾', if (files > 0) '$files 個檔案'].join('、');
+    final ok = await confirm(
+      context,
+      '刪除',
+      '要刪除 ${targets.length} 個項目嗎？（$kinds）\n'
+          '${folders > 0 ? '資料夾裡面所有的東西也會一起刪除。' : ''}刪除的東西會進阿舍雲的垃圾桶，擁有者可以救回。',
+      ok: '刪除',
+      destructive: true,
+    );
+    if (!ok || !mounted) return;
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final progress = ValueNotifier<int>(0);
+    final failures = <(Entry, Object)>[];
+    final dialog = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: const Text('正在刪除'),
+          content: ValueListenableBuilder<int>(
+            valueListenable: progress,
+            builder: (_, done, _) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('$done / ${targets.length}'),
+              const SizedBox(height: 12),
+              LinearProgressIndicator(value: done / targets.length),
+            ]),
+          ),
+        ),
+      ),
+    );
+    for (final entry in targets) {
+      try {
+        await state.client.delete(widget.space.id, entry.path);
+        state.clearOffline();
+      } on Object catch (e) {
+        if (e is OfflineException) state.reportOffline(e);
+        failures.add((entry, e));
+      }
+      progress.value++;
+    }
+    navigator.pop();
+    await dialog;
+    progress.dispose();
+    if (!mounted) return;
+    _clearSelection();
+    unawaited(_load());
+    final deleted = targets.length - failures.length;
+    if (failures.isEmpty) {
+      showSnack(context, '已刪除 $deleted 個');
+    } else if (failures.length == 1) {
+      final (entry, error) = failures.single;
+      showSnack(context, '已刪除 $deleted 個，1 個沒刪成：「${entry.name}」${describeError(error)}', error: true);
+    } else {
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('已刪除 $deleted 個，${failures.length} 個沒刪成'),
+          content: SingleChildScrollView(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+              for (final (entry, error) in failures)
+                Padding(padding: const EdgeInsets.only(bottom: 8), child: Text('「${entry.name}」${describeError(error)}')),
+            ]),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('關閉'))],
+        ),
+      );
+    }
+  }
+
+  void _folderInfo(Entry entry) {
+    final state = AppScope.of(context, listen: false);
+    final location = [driveRootName, if (!_isDrive) widget.space.name, ...splitPath(parentPath(entry.path))].join(' / ');
+    showDialog<void>(
+      context: context,
+      builder: (_) => _FolderInfoDialog(entry: entry, location: location, stats: state.client.stats(widget.space.id, entry.path)),
+    );
+  }
 
   // ------------------------------------------------------------ 動作
 
@@ -373,6 +507,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       if (entry.isDir) _Act(Icons.folder_open, '打開', () => _open(entry)),
       if (!entry.isDir) _Act(Icons.download_outlined, '下載', () => _download(entry)),
       _Act(Icons.link, '複製網址', () => _copyLink(entry)),
+      if (entry.isDir) _Act(Icons.info_outline, '資料夾資訊', () => _folderInfo(entry)),
       if (role.canManage) _Act(Icons.drive_file_rename_outline, '改名', () => _rename(entry), group: 1),
       if (role.canManage) _Act(Icons.drive_file_move_outline, '搬到…', () => _move(entry), group: 1),
       if (role.canWrite) _Act(Icons.delete_outline, '刪除', () => _delete(entry), destructive: true, group: 2),
@@ -549,10 +684,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
         ]),
       );
     }
-    return PopScope(
-      canPop: !widget.isRoot,
-      child: Scaffold(
-        appBar: AppBar(
+    final selecting = _selecting;
+    final normalBar = AppBar(
           title: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -580,16 +713,49 @@ class _BrowserScreenState extends State<BrowserScreen> {
             if (widget.isRoot) const AccountButton(),
             const SizedBox(width: 8),
           ],
+        );
+    final selectionBar = AppBar(
+      automaticallyImplyLeading: false,
+      backgroundColor: theme.colorScheme.secondaryContainer,
+      title: Text('已選 ${_selected.length} 項'),
+      actions: [
+        TextButton(onPressed: _selectAll, child: const Text('全選')),
+        TextButton.icon(
+          onPressed: _deleteSelected,
+          icon: Icon(Icons.delete_outline, color: theme.colorScheme.error),
+          label: Text('刪除', style: TextStyle(color: theme.colorScheme.error)),
         ),
-        body: body,
-        floatingActionButton: canUpload && !_sheetOpen
-            ? FloatingActionButton.extended(
-                key: _addKey,
-                onPressed: _showAddMenu,
-                icon: const Icon(Icons.add),
-                label: const Text('新增'),
-              )
-            : null,
+        IconButton(tooltip: '取消選取', icon: const Icon(Icons.close), onPressed: _clearSelection),
+        const SizedBox(width: 8),
+      ],
+    );
+    return PopScope(
+      // 選取中按返回鍵＝取消選取，不離開這一頁。
+      canPop: !widget.isRoot && !selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selecting) _clearSelection();
+      },
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): () {
+            if (_selecting) _clearSelection();
+          },
+        },
+        child: Focus(
+          autofocus: true,
+          child: Scaffold(
+            appBar: selecting ? selectionBar : normalBar,
+            body: body,
+            floatingActionButton: canUpload && !_sheetOpen && !selecting
+                ? FloatingActionButton.extended(
+                    key: _addKey,
+                    onPressed: _showAddMenu,
+                    icon: const Icon(Icons.add),
+                    label: const Text('新增'),
+                  )
+                : null,
+          ),
+        ),
       ),
     );
   }
@@ -635,6 +801,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
       }
       final theme = Theme.of(context);
       final divider = Divider(height: 1, thickness: 1, color: theme.colorScheme.outlineVariant);
+      // 桌面：能選的話一直留一欄給勾選框（滑鼠移上去或選了才出現）；手機：只在選取模式裡出現。
+      final checkbox = _canSelect && (isDesktop || _selecting);
+      final allSelected = entries.every((e) => _selected.contains(e.path));
       return RefreshIndicator(
         onRefresh: _load,
         child: CustomScrollView(slivers: [
@@ -647,7 +816,16 @@ class _BrowserScreenState extends State<BrowserScreen> {
               itemCount: entries.length + (wide ? 1 : 0),
               separatorBuilder: (_, _) => divider,
               itemBuilder: (context, i) {
-                if (wide && i == 0) return _Header(sort: _sort, descending: _descending, onSort: _sortBy);
+                if (wide && i == 0) {
+                  return _Header(
+                    sort: _sort,
+                    descending: _descending,
+                    onSort: _sortBy,
+                    checkbox: checkbox,
+                    allSelected: allSelected ? true : (_selecting ? null : false),
+                    onSelectAll: allSelected ? _clearSelection : _selectAll,
+                  );
+                }
                 final entry = entries[wide ? i - 1 : i];
                 return GestureDetector(
                   onSecondaryTapDown: isDesktop ? (d) => _showActions(entry, at: _pointRect(d.globalPosition)) : null,
@@ -656,9 +834,14 @@ class _BrowserScreenState extends State<BrowserScreen> {
                     wide: wide,
                     describe: _describe(entry),
                     typeName: _typeOf(entry),
-                    onTap: () => _open(entry),
-                    onLongPress: isDesktop ? null : () => _showActions(entry),
+                    onTap: () => _rowTap(entry, entries),
+                    // 手機長按：能選的話進入選取模式，不然打開動作選單。
+                    onLongPress: isDesktop ? null : () => _canSelect ? _toggle(entry) : _showActions(entry),
                     onMore: (button) => _showActions(entry, at: isDesktop ? _rectOf(button) : null),
+                    checkbox: checkbox,
+                    selected: _selected.contains(entry.path),
+                    alwaysShowCheck: _selecting || !isDesktop,
+                    onCheck: () => _toggle(entry),
                   ),
                 );
               },
@@ -691,10 +874,22 @@ class _Card extends StatelessWidget {
 
 /// 寬版的欄位標題（點了照那一欄排序，再點一次反過來）。
 class _Header extends StatelessWidget {
-  const _Header({required this.sort, required this.descending, required this.onSort});
+  const _Header({
+    required this.sort,
+    required this.descending,
+    required this.onSort,
+    this.checkbox = false,
+    this.allSelected = false,
+    this.onSelectAll,
+  });
   final SortBy sort;
   final bool descending;
   final ValueChanged<SortBy> onSort;
+  final bool checkbox;
+
+  /// true＝全選了、null＝選了一部分、false＝都沒選。
+  final bool? allSelected;
+  final VoidCallback? onSelectAll;
 
   @override
   Widget build(BuildContext context) {
@@ -716,6 +911,11 @@ class _Header extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8),
       child: Row(children: [
+        if (checkbox)
+          SizedBox(
+            width: _checkColumn,
+            child: Checkbox(tristate: true, value: allSelected, onChanged: (_) => onSelectAll?.call()),
+          ),
         const SizedBox(width: 24 + 12),
         cell(SortBy.name, '名稱'),
         cell(SortBy.type, '類型', width: _typeColumn),
@@ -728,7 +928,7 @@ class _Header extends StatelessWidget {
 }
 
 /// 一列：圖示 24、跟名稱隔 12、每列至少 50 高、左右內距 8。寬版另外有類型／修改時間／大小三欄。
-class _EntryRow extends StatelessWidget {
+class _EntryRow extends StatefulWidget {
   const _EntryRow({
     required this.entry,
     required this.wide,
@@ -737,6 +937,10 @@ class _EntryRow extends StatelessWidget {
     required this.onTap,
     this.onLongPress,
     this.onMore,
+    this.checkbox = false,
+    this.selected = false,
+    this.alwaysShowCheck = false,
+    this.onCheck,
   });
 
   final Entry entry;
@@ -747,20 +951,45 @@ class _EntryRow extends StatelessWidget {
   final VoidCallback? onLongPress;
   final void Function(RenderBox button)? onMore;
 
+  /// 最左邊留一欄給勾選框。
+  final bool checkbox;
+  final bool selected;
+
+  /// 不用等滑鼠移上去就顯示勾選框（已經在選取、或手機的選取模式）。
+  final bool alwaysShowCheck;
+  final VoidCallback? onCheck;
+
+  @override
+  State<_EntryRow> createState() => _EntryRowState();
+}
+
+class _EntryRowState extends State<_EntryRow> {
+  bool _hover = false;
+
   @override
   Widget build(BuildContext context) {
+    final entry = widget.entry, wide = widget.wide, describe = widget.describe, typeName = widget.typeName;
+    final onMore = widget.onMore;
     final theme = Theme.of(context);
     final small = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
     final icon = Icon(iconFor(entry), size: 24, color: entry.isDir ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant);
     final name = Text(entry.name, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyMedium);
-    return InkWell(
-      onTap: onTap,
-      onLongPress: onLongPress,
+    final showCheck = widget.alwaysShowCheck || widget.selected || _hover;
+    final row = Ink(
+      color: widget.selected ? theme.colorScheme.secondaryContainer.withValues(alpha: 0.6) : null,
+      child: InkWell(
+      onTap: widget.onTap,
+      onLongPress: widget.onLongPress,
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 50),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          padding: EdgeInsets.fromLTRB(widget.checkbox ? 0 : 8, 4, 8, 4),
           child: Row(children: [
+            if (widget.checkbox)
+              SizedBox(
+                width: _checkColumn,
+                child: showCheck ? Checkbox(value: widget.selected, onChanged: (_) => widget.onCheck?.call()) : null,
+              ),
             icon,
             const SizedBox(width: 12),
             if (wide) ...[
@@ -787,13 +1016,68 @@ class _EntryRow extends StatelessWidget {
                       builder: (button) => IconButton(
                         icon: const Icon(Icons.more_vert, size: 20),
                         tooltip: '更多',
-                        onPressed: () => onMore!(button.findRenderObject()! as RenderBox),
+                        onPressed: () => onMore(button.findRenderObject()! as RenderBox),
                       ),
                     ),
             ),
           ]),
         ),
       ),
+      ),
+    );
+    if (!widget.checkbox || !isDesktop) return row;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: row,
+    );
+  }
+}
+
+/// 資料夾資訊：先打開，大小與內含數目回來再補（資料夾很大時要算一下）。
+class _FolderInfoDialog extends StatelessWidget {
+  const _FolderInfoDialog({required this.entry, required this.location, required this.stats});
+  final Entry entry;
+  final String location;
+  final Future<FolderStats> stats;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final label = theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    Widget row(String name, String value) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            SizedBox(width: 80, child: Text(name, style: label)),
+            Expanded(child: SelectableText(value)),
+          ]),
+        );
+    return AlertDialog(
+      title: const Text('資料夾資訊'),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: FutureBuilder<FolderStats>(
+          future: stats,
+          builder: (context, snapshot) {
+            final data = snapshot.data;
+            final failed = snapshot.hasError;
+            final pending = data == null && !failed;
+            return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              row('名稱', entry.name),
+              row('位置', location),
+              row('大小', pending ? '計算中…' : (failed ? '—' : formatBytes(data!.size))),
+              row('內含', pending ? '計算中…' : (failed ? '—' : '${data!.folders} 個資料夾、${data.files} 個檔案')),
+              row('修改時間', entry.mtime == null ? '—' : formatDate(entry.mtime)),
+              if (failed)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text('算不出大小：${describeError(snapshot.error!)}', style: TextStyle(color: theme.colorScheme.error)),
+                ),
+            ]);
+          },
+        ),
+      ),
+      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('關閉'))],
     );
   }
 }
