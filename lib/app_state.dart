@@ -290,6 +290,17 @@ class AppState extends ChangeNotifier {
   Future<void> signOut() async {
     _abandonReauth();
     await client.logout();
+    await _signedOut();
+  }
+
+  /// 登出所有裝置：服務確認作廢了才清掉這裡的登入；失敗就丟出錯誤，這裡維持登入。
+  Future<void> signOutEverywhere() async {
+    await client.logoutAll();
+    _abandonReauth();
+    await _signedOut();
+  }
+
+  Future<void> _signedOut() async {
     await googleSignOut();
     await _forgetSession();
     me = null;

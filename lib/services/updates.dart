@@ -10,10 +10,27 @@ import 'dart:io';
 
 import '../config.dart';
 
+/// 只接受從這裡下載的安裝檔（version.json 被改掉也不會帶使用者去下載別處的檔案）。
+const trustedReleasePrefix = 'https://github.com/beethoreven/arthur-drive-app/releases/';
+
+/// version.json 給的下載網址可以直接下載嗎：要是 [trustedReleasePrefix] 開頭的 https 網址（沒有帳號密碼、沒有別的埠）。
+Uri? trustedDownload(Object? value) {
+  if (value is! String || !value.startsWith(trustedReleasePrefix)) return null;
+  final url = Uri.tryParse(value);
+  if (url == null || url.scheme != 'https' || url.host != 'github.com' || url.userInfo.isNotEmpty || url.hasPort) return null;
+  if (!url.path.startsWith('/beethoreven/arthur-drive-app/releases/') || url.path.contains('..')) return null;
+  return url;
+}
+
 class UpdateInfo {
-  const UpdateInfo({required this.version, required this.url, required this.required});
+  const UpdateInfo({required this.version, required this.url, required this.required, this.direct = true});
   final String version;
+
+  /// direct：安裝檔的下載網址；不是的話是網站的下載頁。
   final Uri url;
+
+  /// version.json 的下載網址不是我們的 GitHub Release：不直接下載，改打開網站的下載頁。
+  final bool direct;
 
   /// 目前的版本太舊，一定要更新。
   final bool required;
@@ -32,8 +49,13 @@ Future<UpdateInfo?> checkForUpdate() async {
     final latest = entry['version'] as String;
     if (compareVersions(latest, appVersion) <= 0) return null;
     final min = entry['min'] is String ? entry['min'] as String : null;
-    final url = Uri.tryParse((entry['url'] as String?) ?? '') ?? Uri.parse('${webUrl}download.html');
-    return UpdateInfo(version: latest, url: url, required: min != null && compareVersions(appVersion, min) < 0);
+    final download = trustedDownload(entry['url']);
+    return UpdateInfo(
+      version: latest,
+      url: download ?? Uri.parse('${webUrl}download.html'),
+      direct: download != null,
+      required: min != null && compareVersions(appVersion, min) < 0,
+    );
   } on Object {
     return null;
   } finally {

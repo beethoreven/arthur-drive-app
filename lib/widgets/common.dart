@@ -128,14 +128,16 @@ Future<void> showUpdateDialog(BuildContext context, UpdateInfo update) async {
     barrierDismissible: !update.required,
     builder: (context) => AlertDialog(
       title: Text(update.required ? '要更新才能繼續使用' : '有新版 ${update.version}'),
-      content: Text(update.required
-          ? '這一版太舊了，請下載新版 ${update.version}。'
-          : '可以到網頁下載新版。這一版沒有自動更新，下載後照網頁上的說明安裝就好。'),
+      content: Text(!update.direct
+          ? '${update.required ? '這一版太舊了。' : ''}請到網站下載新版。'
+          : update.required
+              ? '這一版太舊了，請下載新版 ${update.version}。'
+              : '可以到網頁下載新版。這一版沒有自動更新，下載後照網頁上的說明安裝就好。'),
       actions: [
         if (!update.required) TextButton(onPressed: () => Navigator.pop(context), child: const Text('之後再說')),
         FilledButton(
           onPressed: () => openWebPage(update.url),
-          child: const Text('去下載'),
+          child: Text(update.direct ? '去下載' : '打開下載頁'),
         ),
       ],
     ),

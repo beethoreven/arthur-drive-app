@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:arthur_drive/arthur_drive.dart' show describeError;
 import 'package:material_ui/material_ui.dart';
 
 import '../config.dart';
@@ -51,6 +52,30 @@ class AccountScreen extends StatelessWidget {
                 if (!await confirm(context, '登出', '要登出 ${state.session!.email} 嗎？')) return;
                 if (context.mounted) Navigator.popUntil(context, (r) => r.isFirst);
                 await state.signOut();
+              },
+            ),
+          if (state.session != null)
+            ListTile(
+              leading: const Icon(Icons.devices_other),
+              title: const Text('登出所有裝置'),
+              subtitle: const Text('手機掉了、在別人的電腦登入過時用'),
+              onTap: () async {
+                if (!await confirm(
+                  context,
+                  '登出所有裝置',
+                  '這個帳號在每一台電腦、手機、App 上的登入都會失效，包括這裡；之後要用時再登入一次就好。',
+                  ok: '全部登出',
+                  destructive: true,
+                )) {
+                  return;
+                }
+                try {
+                  await state.signOutEverywhere();
+                } on Object catch (e) {
+                  if (context.mounted) showSnack(context, '沒有登出：${describeError(e)}', error: true);
+                  return;
+                }
+                if (context.mounted) Navigator.popUntil(context, (r) => r.isFirst);
               },
             ),
           const Divider(),
