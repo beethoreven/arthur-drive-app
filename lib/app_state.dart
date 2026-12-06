@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'config.dart';
 import 'services/background.dart';
 import 'services/google_login.dart';
+import 'services/uploads.dart';
 
 enum Phase {
   /// 剛打開，正在連線。
@@ -44,6 +45,9 @@ class AppState extends ChangeNotifier {
 
   late final UserClient client = UserClient(baseUrl: Uri.parse(apiBase), userAgent: userAgent);
   late TransferQueue queue;
+
+  /// 上傳的批次（同名檢查、詢問、排進佇列）：不綁在畫面上。
+  late final Uploads uploads = Uploads(this);
   ServiceInfo? info;
   Session? session;
   Me? me;
@@ -57,6 +61,9 @@ class AppState extends ChangeNotifier {
   /// locked 時是不是因為不公開的連結。
   bool lockedForLink = false;
   String? lockedMessage;
+
+  /// 每次叫出登入畫面加一：做到一半的批次動作（例如批次刪除）用它知道中途登入失效過，就停下來。
+  int lockCount = 0;
   Schedule? schedule;
 
   /// 打開時要去的位置（App Links 或分享的網址）。
@@ -192,6 +199,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _lock({bool forLink = false, String? message}) {
+    lockCount++;
     phase = Phase.locked;
     lockedForLink = forLink;
     lockedMessage = message;
@@ -224,13 +232,27 @@ class AppState extends ChangeNotifier {
 
   // ------------------------------------------------------------ 登入
 
+  Completer<void>? _signInCancel;
+
   /// 用 Google 登入。成功時回 null，失敗時回原因（取消回空字串）。
+  /// 任何一步都能按「取消」：馬上回到登入畫面，晚回來的結果不套用。
   Future<String?> signIn() async {
+    final cancel = _signInCancel = Completer<void>();
+    try {
+      return await Future.any([_signIn(cancel), cancel.future.then<String?>((_) => '')]);
+    } finally {
+      if (identical(_signInCancel, cancel)) _signInCancel = null;
+    }
+  }
+
+  Future<String?> _signIn(Completer<void> cancel) async {
     try {
       info ??= await client.ping();
       final idToken = await googleIdToken(webClientId: info?.googleClientId);
+      if (cancel.isCompleted) return '';
       client.link = linkCode;
       final s = await client.login(idToken);
+      if (cancel.isCompleted) return '';
       session = s;
       await _storage.write(key: _sessionKey, value: jsonEncode(s.toJson()));
       queue.resumeAfterLogin();
@@ -258,8 +280,12 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 取消正在等瀏覽器的登入（桌面版）。
-  void cancelSignIn() => cancelGoogleLogin();
+  /// 取消登入（桌面版）：等瀏覽器、換憑證、向阿舍雲登入，哪一步都停得下來。
+  void cancelSignIn() {
+    cancelGoogleLogin();
+    final cancel = _signInCancel;
+    if (cancel != null && !cancel.isCompleted) cancel.complete();
+  }
 
   Future<void> signOut() async {
     _abandonReauth();

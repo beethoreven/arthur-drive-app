@@ -39,7 +39,7 @@ bool _initialized = false;
 /// 桌面版正在等瀏覽器時，按「取消」用。
 Completer<void>? _desktopCancel;
 
-/// 中止正在等瀏覽器的登入（沒有在等就什麼都不做）。
+/// 中止正在進行的桌面登入：等瀏覽器、或拿授權碼換憑證時都可以（沒有在登入就什麼都不做）。
 void cancelGoogleLogin() {
   final cancel = _desktopCancel;
   if (cancel != null && !cancel.isCompleted) cancel.complete();
@@ -120,7 +120,7 @@ Future<String> _desktop() async {
     if (params['error'] == 'access_denied') throw const LoginCancelled();
     if (!ok) throw LoginProblem('Google 登入沒有完成：${params['error'] ?? '回應不符'}');
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 10);
-    try {
+    Future<String> exchange() async {
       final tokenRequest = await client.postUrl(Uri.https('oauth2.googleapis.com', '/token'));
       tokenRequest.headers.contentType = ContentType('application', 'x-www-form-urlencoded', charset: 'utf-8');
       tokenRequest.write(Uri(queryParameters: {
@@ -132,13 +132,24 @@ Future<String> _desktop() async {
         'redirect_uri': redirect,
       }).query);
       final response = await tokenRequest.close().timeout(const Duration(seconds: 20));
-      final body = await response.transform(utf8.decoder).join();
+      final body = await response.transform(utf8.decoder).join().timeout(const Duration(seconds: 20));
       final data = jsonDecode(body) as Map;
       final idToken = data['id_token'];
       if (response.statusCode != 200 || idToken is! String) {
         throw LoginProblem('換不到 Google 的登入憑證：${data['error_description'] ?? data['error'] ?? response.statusCode}');
       }
       return idToken;
+    }
+
+    try {
+      // 換憑證時按「取消」也要馬上停：關掉連線，不等 Google 回應。
+      return await Future.any([
+        exchange(),
+        cancel.future.then<String>((_) {
+          client.close(force: true);
+          throw const LoginCancelled();
+        }),
+      ]);
     } on SocketException {
       throw LoginProblem('連不到 Google');
     } on IOException catch (e) {

@@ -149,7 +149,11 @@ class EntryMenu {
   Future<void> download(Entry entry) async {
     final state = AppScope.of(context, listen: false);
     final folder = await downloadFolder(chosen: state.downloadDir);
-    final target = await uniquePath(folder, entry.name);
+    // 佇列裡還沒下載完的也算占用：連按兩次同一個檔案會存成「a.txt」與「a (2).txt」，不會互相覆蓋。
+    final target = uniquePath(folder, entry.name, taken: [
+      for (final job in state.queue.jobs)
+        if (job.kind == JobKind.download && !job.state.finished) job.localPath,
+    ]);
     state.queue.addDownload(
       space: space.id,
       spaceName: space.name,
@@ -520,10 +524,19 @@ class _BrowserScreenState extends State<BrowserScreen> {
     _open(entry);
   }
 
+  /// 改過濾的字：選了、但不在畫面上的不再算選了（不然會刪到看不到的東西）。
+  void _setFilter(String value) => setState(() {
+        _filter = value;
+        final shown = _visible.map((e) => e.path).toSet();
+        _selected.retainWhere(shown.contains);
+        if (_anchor != null && !shown.contains(_anchor)) _anchor = null;
+      });
+
   /// 刪除選了的項目：先確認，逐項刪除並顯示進度；有失敗不中斷，最後一起說。
+  /// 中途登入失效（叫出了登入畫面）就停下來，剩下的不刪：登入畫面會蓋掉這一頁與進度。
   Future<void> _deleteSelected() async {
     final state = AppScope.of(context, listen: false);
-    final targets = _sorted.where((e) => _selected.contains(e.path)).toList();
+    final targets = _visible.where((e) => _selected.contains(e.path)).toList();
     if (targets.isEmpty) return;
     final folders = targets.where((e) => e.isDir).length;
     final files = targets.length - folders;
@@ -537,16 +550,20 @@ class _BrowserScreenState extends State<BrowserScreen> {
       destructive: true,
     );
     if (!ok || !mounted) return;
-    final navigator = Navigator.of(context, rootNavigator: true);
+    final epoch = state.lockCount;
     final progress = ValueNotifier<int>(0);
     final failures = <(Entry, Object)>[];
+    BuildContext? dialogContext;
     final dialog = showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => PopScope(
+      builder: (context) => PopScope(
         canPop: false,
         child: AlertDialog(
-          title: const Text('正在刪除'),
+          title: Builder(builder: (context) {
+            dialogContext = context;
+            return const Text('正在刪除');
+          }),
           content: ValueListenableBuilder<int>(
             valueListenable: progress,
             builder: (_, done, _) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -558,23 +575,50 @@ class _BrowserScreenState extends State<BrowserScreen> {
         ),
       ),
     );
-    for (final entry in targets) {
+    var notTried = 0;
+    for (var i = 0; i < targets.length; i++) {
+      // 登入失效過：這一項送出時還在等重新登入的不算，之後的都不刪。
+      if (state.lockCount != epoch) {
+        notTried = targets.length - i;
+        break;
+      }
+      final entry = targets[i];
       try {
         await state.client.delete(widget.space.id, entry.path);
         state.clearOffline();
       } on Object catch (e) {
         if (e is OfflineException) state.reportOffline(e);
         failures.add((entry, e));
+        if (e is ArthurDriveException && e.status == 401) {
+          notTried = targets.length - i - 1;
+          break;
+        }
       }
       progress.value++;
     }
-    navigator.pop();
+    // 進度框可能已經被登入畫面收掉了：只有它還在時才關它，不要關到別的畫面。
+    final shown = dialogContext;
+    if (shown != null && shown.mounted) Navigator.of(shown).pop();
     await dialog;
     progress.dispose();
-    if (!mounted) return;
+    final deleted = targets.length - failures.length - notTried;
+    if (!mounted || notTried > 0) {
+      showRootSnack(
+        [
+          '已刪除 $deleted 個',
+          if (failures.isNotEmpty) '${failures.length} 個沒刪成',
+          if (notTried > 0) '$notTried 個沒刪：登入已失效，重新登入後再刪一次',
+        ].join('・'),
+        error: failures.isNotEmpty || notTried > 0,
+      );
+      if (mounted) {
+        _clearSelection();
+        unawaited(_load());
+      }
+      return;
+    }
     _clearSelection();
     unawaited(_load());
-    final deleted = targets.length - failures.length;
     if (failures.isEmpty) {
       showSnack(context, '已刪除 $deleted 個');
     } else if (failures.length == 1) {
@@ -613,7 +657,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   Future<void> _upload({bool folder = false}) async {
     final batch = folder ? await pickFolder() : UploadBatch(await pickFiles());
-    if (batch.isEmpty || !mounted) return;
+    if (batch.isEmpty && batch.unreadable == 0) return;
     await _queueBatch(batch);
   }
 
@@ -629,129 +673,27 @@ class _BrowserScreenState extends State<BrowserScreen> {
       paths.add(item.path);
     }
     final batch = await collectLocal(paths);
-    if (batch.isEmpty || !mounted) return;
+    if (batch.isEmpty && batch.unreadable == 0) return;
     await _queueBatch(batch);
   }
 
-  /// 一批上傳：先建空的資料夾，每個檔案先問服務有沒有同名的（含資料夾裡的），
-  /// 有就問要不要覆蓋（可以「之後同名的檔案都這樣處理」，一批只問一次）；不覆蓋的列成「已略過」。
+  /// 一批上傳交給 [Uploads]：檢查同名、詢問、排進佇列都不綁在這一頁，離開這一頁也會排完。
   Future<void> _queueBatch(UploadBatch batch) async {
     final state = AppScope.of(context, listen: false);
-    final client = state.client;
-    final space = widget.space.id;
-
-    var foldersMade = 0;
-    for (final dir in batch.emptyDirs) {
-      try {
-        await client.mkdir(space, joinPath(widget.path, dir));
-        foldersMade++;
-      } on Object catch (e) {
-        if (mounted) showSnack(context, '建不了資料夾「$dir」：${describeError(e)}', error: true);
-        return;
-      }
-    }
-
-    // 同名的檢查：幾個一起問，不要一個等一個。
-    final exists = List<bool>.filled(batch.files.length, false);
-    var next = 0;
-    Future<void> worker() async {
-      while (next < batch.files.length) {
-        final i = next++;
-        final item = batch.files[i];
-        try {
-          final size = await File(item.localPath).length();
-          exists[i] = await client.uploadCheck(space, joinPath(widget.path, item.relativePath), size);
-        } on ArthurDriveException catch (e) {
-          // 權限、大小、類型被拒絕的：照樣排進去，傳的時候會顯示原因；同名的資料夾也一樣。
-          if (e.code == 'exists') exists[i] = true;
-        } on Object {
-          // 連不上或讀不到本機檔案：排進去，由傳輸佇列處理（連不上會等，讀不到會顯示原因）。
-        }
-      }
-    }
-
-    await Future.wait([for (var w = 0; w < 6; w++) worker()]);
-    if (!mounted) return;
-
-    bool? rememberOverwrite;
-    final added = <String>[];
-    var skipped = 0;
-    final clashCount = exists.where((e) => e).length;
-    var asked = 0;
-    for (var i = 0; i < batch.files.length; i++) {
-      final item = batch.files[i];
-      var overwrite = false;
-      String? skip;
-      if (exists[i]) {
-        asked++;
-        var choice = rememberOverwrite;
-        if (choice == null) {
-          final answer = await _askOverwrite(item.relativePath, more: clashCount - asked);
-          if (!mounted) return;
-          if (answer == null) return; // 取消整批（還沒排進去的都不傳）
-          choice = answer.overwrite;
-          if (answer.remember) rememberOverwrite = choice;
-        }
-        if (choice) {
-          overwrite = true;
-        } else {
-          skip = '已略過（有同名的檔案）';
-          skipped++;
-        }
-      }
-      final job = state.queue.addUpload(
-        space: space,
-        spaceName: widget.space.name,
-        remotePath: joinPath(widget.path, item.relativePath),
-        localPath: item.localPath,
-        link: state.linkCode,
-        overwrite: overwrite,
-        skipped: skip,
-      );
-      if (skip == null) added.add(job.id);
-    }
-    if (!mounted) return;
-    final parts = <String>[
-      if (added.isNotEmpty) '已加入上傳：${added.length} 個檔案',
-      if (skipped > 0) '略過 $skipped 個同名的檔案',
-      if (foldersMade > 0) '建了 $foldersMade 個資料夾',
-    ];
-    if (parts.isNotEmpty) showSnack(context, parts.join('・'));
-    if (foldersMade > 0) unawaited(_load());
-    if (added.isNotEmpty) unawaited(_refreshWhenDone(added.toSet()));
-  }
-
-  Future<({bool overwrite, bool remember})?> _askOverwrite(String path, {required int more}) {
-    var remember = false;
-    return showDialog<({bool overwrite, bool remember})>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setLocal) => AlertDialog(
-          title: const Text('已經有同名的檔案'),
-          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('「$path」已經在了。要覆蓋嗎？（舊的會進垃圾桶，擁有者可以救回）'),
-            if (more > 0)
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                controlAffinity: ListTileControlAffinity.leading,
-                value: remember,
-                onChanged: (v) => setLocal(() => remember = v ?? false),
-                title: Text('之後同名的檔案都這樣處理（還有 $more 個）'),
-              ),
-          ]),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
-            TextButton(onPressed: () => Navigator.pop(context, (overwrite: false, remember: remember)), child: const Text('略過')),
-            FilledButton(onPressed: () => Navigator.pop(context, (overwrite: true, remember: remember)), child: const Text('覆蓋')),
-          ],
-        ),
-      ),
+    await state.uploads.run(
+      space: widget.space,
+      folder: widget.path,
+      batch: batch,
+      onFoldersMade: () {
+        if (mounted) unawaited(_load());
+      },
+      onQueued: (ids) => unawaited(_refreshWhenDone(state.queue, ids)),
     );
   }
 
   /// 這次加入的上傳全部結束（不管傳到哪一層）才重新整理清單。
-  Future<void> _refreshWhenDone(Set<String> ids) async {
-    final queue = AppScope.of(context, listen: false).queue;
+  Future<void> _refreshWhenDone(TransferQueue queue, Set<String> ids) async {
+    if (!mounted) return;
     bool allDone(List<TransferJob> jobs) => jobs.where((j) => ids.contains(j.id)).every((j) => j.state.finished);
     if (allDone(queue.jobs)) {
       if (mounted) unawaited(_load());
@@ -829,7 +771,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
                     SearchField(
                       controller: _searchText,
                       focusNode: _searchFocus,
-                      onChanged: (value) => setState(() => _filter = value),
+                      onChanged: _setFilter,
                       onSubmitted: _runSearch,
                       onClear: _endSearch,
                     ),

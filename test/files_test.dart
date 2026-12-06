@@ -1,0 +1,72 @@
+import 'dart:io';
+
+import 'package:arthur_drive_app/services/files.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  late Directory dir;
+  final sep = Platform.pathSeparator;
+
+  setUp(() async => dir = await Directory.systemTemp.createTemp('files_test'));
+  tearDown(() async => dir.delete(recursive: true));
+
+  group('uniquePath', () {
+    test('沒有同名的就用原本的名稱', () {
+      expect(uniquePath(dir.path, 'a.txt'), '${dir.path}${sep}a.txt');
+    });
+
+    test('磁碟上已經有、或正在下載（.part）的，加上 (2)', () {
+      File('${dir.path}${sep}a.txt').writeAsStringSync('x');
+      File('${dir.path}${sep}b.txt.part').writeAsStringSync('x');
+      expect(uniquePath(dir.path, 'a.txt'), '${dir.path}${sep}a (2).txt');
+      expect(uniquePath(dir.path, 'b.txt'), '${dir.path}${sep}b (2).txt');
+    });
+
+    test('佇列裡還沒下載完的也算占用：連按兩次拿到不同的名稱', () {
+      final first = uniquePath(dir.path, 'a.txt');
+      final second = uniquePath(dir.path, 'a.txt', taken: [first]);
+      final third = uniquePath(dir.path, 'a.txt', taken: [first, second]);
+      expect(first, '${dir.path}${sep}a.txt');
+      expect(second, '${dir.path}${sep}a (2).txt');
+      expect(third, '${dir.path}${sep}a (3).txt');
+    });
+
+    test('占用的名稱不分大小寫（Linux 以外）', () {
+      final taken = '${dir.path}${sep}A.TXT';
+      final got = uniquePath(dir.path, 'a.txt', taken: [taken]);
+      expect(got, Platform.isLinux ? '${dir.path}${sep}a.txt' : '${dir.path}${sep}a (2).txt');
+    });
+  });
+
+  group('collectLocal', () {
+    test('保留資料夾結構，沒有檔案的資料夾另外列（上層先）', () async {
+      final root = Directory('${dir.path}$sep相簿')..createSync();
+      File('${root.path}${sep}1.jpg').writeAsStringSync('x');
+      Directory('${root.path}$sep空的$sep更空').createSync(recursive: true);
+      final batch = await collectLocal([root.path]);
+      expect(batch.files.map((f) => f.relativePath), ['相簿/1.jpg']);
+      expect(batch.emptyDirs, ['相簿/空的', '相簿/空的/更空']);
+      expect(batch.unreadable, 0);
+    });
+
+    test('讀不到的資料夾跳過並記下來，其他照樣收', () async {
+      final root = Directory('${dir.path}${sep}r')..createSync();
+      File('${root.path}${sep}ok.txt').writeAsStringSync('x');
+      final locked = Directory('${root.path}${sep}locked')..createSync();
+      File('${locked.path}${sep}secret.txt').writeAsStringSync('x');
+      if (Platform.isWindows) {
+        final user = Platform.environment['USERNAME']!;
+        final r = Process.runSync('icacls', [locked.path, '/deny', '$user:(RX)']);
+        if (r.exitCode != 0) markTestSkipped('icacls 失敗：${r.stderr}');
+        addTearDown(() => Process.runSync('icacls', [locked.path, '/remove:d', user]));
+      } else {
+        Process.runSync('chmod', ['000', locked.path]);
+        addTearDown(() => Process.runSync('chmod', ['755', locked.path]));
+      }
+      final batch = await collectLocal([root.path]);
+      expect(batch.files.map((f) => f.relativePath), ['r/ok.txt']);
+      expect(batch.unreadable, 1);
+      expect(batch.emptyDirs, isEmpty);
+    });
+  });
+}

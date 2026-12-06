@@ -20,6 +20,22 @@ class AppScope extends InheritedNotifier<AppState> {
   }
 }
 
+/// App 唯一的導覽與提示：不綁在某一頁的動作（例如離開那一頁之後才問同名、才說結果）用這兩個。
+final rootNavigatorKey = GlobalKey<NavigatorState>();
+final rootMessengerKey = GlobalKey<ScaffoldMessengerState>();
+
+/// 不靠某一頁的 context 顯示提示（那一頁可能已經關了）。
+void showRootSnack(String message, {bool error = false}) {
+  final messenger = rootMessengerKey.currentState;
+  final context = rootNavigatorKey.currentContext;
+  messenger?.hideCurrentSnackBar();
+  messenger?.showSnackBar(SnackBar(
+    content: Text(message),
+    backgroundColor: error && context != null ? Theme.of(context).colorScheme.error : null,
+    behavior: SnackBarBehavior.floating,
+  ));
+}
+
 void showSnack(BuildContext context, String message, {bool error = false}) {
   final messenger = ScaffoldMessenger.maybeOf(context);
   messenger?.hideCurrentSnackBar();

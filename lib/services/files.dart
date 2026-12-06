@@ -29,11 +29,14 @@ Future<List<PickedUpload>> pickFiles() async {
 
 /// 要上傳的一批：檔案，加上沒有任何檔案的資料夾（這些要另外建，跟網頁一樣）。
 class UploadBatch {
-  const UploadBatch(this.files, [this.emptyDirs = const []]);
+  const UploadBatch(this.files, [this.emptyDirs = const [], this.unreadable = 0]);
   final List<PickedUpload> files;
 
   /// 相對於目前資料夾的路徑，上層一定排在下層前面。
   final List<String> emptyDirs;
+
+  /// 讀不到內容而跳過的資料夾有幾個（沒有權限、被別的程式鎖住）。
+  final int unreadable;
 
   bool get isEmpty => files.isEmpty && emptyDirs.isEmpty;
 }
@@ -46,32 +49,48 @@ Future<UploadBatch> pickFolder() async {
 }
 
 /// 本機的檔案與資料夾（拖進視窗的、選到的資料夾）整理成一批：檔案放在目前的資料夾，
-/// 資料夾保留結構（「資料夾名稱/子資料夾/檔名」）。阿舍雲放不下的名稱跳過。
+/// 資料夾保留結構（「資料夾名稱/子資料夾/檔名」）。阿舍雲放不下的名稱跳過；
+/// 讀不到的資料夾（沒有權限等）跳過並記下有幾個，其他的照樣上傳。
 Future<UploadBatch> collectLocal(List<String> paths) async {
   final files = <PickedUpload>[];
   final dirs = <String>{};
   final withFiles = <String>{};
+  var unreadable = 0;
+
+  // 一層一層走（不用 list(recursive: true)：中途一個資料夾讀不到，整個走訪就會停在那裡）。
+  Future<void> walk(Directory dir, String relative) async {
+    final List<FileSystemEntity> children;
+    try {
+      children = await dir.list(followLinks: false).toList();
+    } on FileSystemException {
+      unreadable++;
+      dirs.remove(relative); // 不知道裡面有什麼：不要當成空的資料夾去建
+      return;
+    }
+    for (final entity in children) {
+      final name = normalizeName(entity.path.split(RegExp(r'[/\\]')).last);
+      if (checkName(name) != null) continue;
+      final full = '$relative/$name';
+      if (entity is Directory) {
+        dirs.add(full);
+        await walk(entity, full);
+      } else if (entity is File) {
+        files.add(PickedUpload(entity.path, full));
+        final parts = full.split('/');
+        for (var i = 1; i < parts.length; i++) {
+          withFiles.add(parts.sublist(0, i).join('/'));
+        }
+      }
+    }
+  }
+
   for (final path in paths) {
     if (await FileSystemEntity.isDirectory(path)) {
       final root = Directory(path);
       final rootName = normalizeName(root.uri.pathSegments.where((s) => s.isNotEmpty).last);
       if (checkName(rootName) != null) continue;
       dirs.add(rootName);
-      await for (final entity in root.list(recursive: true, followLinks: false)) {
-        final relative = entity.path.substring(root.path.length).replaceAll('\\', '/').replaceAll(RegExp(r'^/+'), '');
-        final segments = relative.split('/').map(normalizeName).toList();
-        if (segments.any((s) => checkName(s) != null)) continue;
-        final full = [rootName, ...segments].join('/');
-        if (entity is Directory) {
-          dirs.add(full);
-        } else if (entity is File) {
-          files.add(PickedUpload(entity.path, full));
-          final parts = full.split('/');
-          for (var i = 1; i < parts.length; i++) {
-            withFiles.add(parts.sublist(0, i).join('/'));
-          }
-        }
-      }
+      await walk(root, rootName);
     } else if (await FileSystemEntity.isFile(path)) {
       final name = normalizeName(File(path).uri.pathSegments.last);
       if (checkName(name) == null) files.add(PickedUpload(path, name));
@@ -80,7 +99,7 @@ Future<UploadBatch> collectLocal(List<String> paths) async {
   // 有檔案的資料夾，上傳時服務會順便建；底下沒有任何檔案的才另外建（上層先建）。
   final empty = dirs.where((d) => !withFiles.contains(d)).toList()
     ..sort((a, b) => '/'.allMatches(a).length.compareTo('/'.allMatches(b).length));
-  return UploadBatch(files, empty);
+  return UploadBatch(files, empty, unreadable);
 }
 
 Future<String> _copyToCache(PlatformFile file) async {
@@ -137,15 +156,20 @@ Future<String?> chooseDownloadFolder() async {
   return uri != null && uri.scheme == 'file' ? uri.toFilePath() : null;
 }
 
-/// 同名的檔案已經在了：加上「 (2)」「 (3)」。
-Future<String> uniquePath(String folder, String name) async {
+/// 同名的檔案已經在了（磁碟上，或 taken：佇列裡還沒下載完的）：加上「 (2)」「 (3)」。
+///
+/// 刻意是同步的：呼叫的人拿到名稱後馬上加進佇列，中間沒有 await，連續按兩次下載也不會拿到同一個名稱。
+String uniquePath(String folder, String name, {Iterable<String> taken = const []}) {
+  // Windows、Mac 與 Android 的共用儲存區，檔名都不分大小寫。
+  String key(String path) => Platform.isLinux ? path : path.toLowerCase();
+  final busy = {for (final path in taken) key(path)};
   final sep = Platform.pathSeparator;
   var candidate = '$folder$sep$name';
   final dot = name.lastIndexOf('.');
   final stem = dot > 0 ? name.substring(0, dot) : name;
   final ext = dot > 0 ? name.substring(dot) : '';
   var n = 2;
-  while (await File(candidate).exists() || await File('$candidate.part').exists()) {
+  while (busy.contains(key(candidate)) || File(candidate).existsSync() || File('$candidate.part').existsSync()) {
     candidate = '$folder$sep$stem ($n)$ext';
     n++;
   }

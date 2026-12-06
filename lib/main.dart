@@ -34,6 +34,8 @@ class ArthurDriveApp extends StatelessWidget {
       state: state,
       child: MaterialApp(
         title: '阿舍雲端硬碟',
+        navigatorKey: rootNavigatorKey,
+        scaffoldMessengerKey: rootMessengerKey,
         debugShowCheckedModeBanner: false,
         locale: const Locale('zh', 'TW'),
         supportedLocales: const [Locale('zh', 'TW'), Locale('en')],
@@ -123,10 +125,19 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  Phase? _shownPhase;
+
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     if (state.phase == Phase.ready) WidgetsBinding.instance.addPostFrameCallback((_) => _checkUpdate());
+    if (state.phase == Phase.locked && _shownPhase != Phase.locked) {
+      // 登入失效：登入畫面是這一頁本身，疊在上面的資料夾與對話框（例如「正在刪除」）要收掉，不然會蓋住它。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
+      });
+    }
+    _shownPhase = state.phase;
     return switch (state.phase) {
       Phase.starting => const StatusScreen.loading(),
       Phase.locked => const LoginScreen(),
