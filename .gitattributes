@@ -1,0 +1,4 @@
+# 批次檔一定要 CRLF：只有 LF 時 cmd.exe 的 goto 會找不到標籤。Inno Setup 與 PowerShell 腳本也維持 CRLF。
+*.bat text eol=crlf
+*.iss text eol=crlf
+*.ps1 text eol=crlf
