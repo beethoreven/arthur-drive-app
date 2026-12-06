@@ -47,6 +47,18 @@ mkdir -p "$STAGING" "$DIST"
 # ditto 會保留簽章、權限與延伸屬性，改名不影響簽章（簽章不含 .app 資料夾的名稱）。
 ditto "$BUILT_APP" "$STAGING/$APP_NAME.app"
 codesign --verify --deep --strict "$STAGING/$APP_NAME.app"
+# 封裝前的檢查：選單列的名稱是中文、執行檔在而且能執行（舊產物上面已經先刪掉了）。
+PLIST="$STAGING/$APP_NAME.app/Contents/Info.plist"
+BUNDLE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$PLIST")"
+EXECUTABLE="$STAGING/$APP_NAME.app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")"
+if [ "$BUNDLE_NAME" != "$APP_NAME" ]; then
+  echo "Info.plist 的 CFBundleName 是「${BUNDLE_NAME}」，應該是「${APP_NAME}」"
+  exit 1
+fi
+if [ ! -x "$EXECUTABLE" ]; then
+  echo "找不到能執行的執行檔：${EXECUTABLE}"
+  exit 1
+fi
 ln -s /Applications "$STAGING/Applications"
 cp "$PACKAGING/dmg-readme.txt" "$STAGING/請先看我 - 安裝說明.txt"
 # .command 在 Finder 雙擊就會用「終端機」執行，一般使用者不用自己開終端機。

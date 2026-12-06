@@ -3,7 +3,10 @@
 # App 有開沙盒，資料都在 ~/Library/Containers/<bundle id> 裡（登入狀態、傳輸紀錄、設定）。
 # 只把 .app 丟到垃圾桶不會刪到這些，重新安裝會接著用舊的資料。
 # 下載到「下載項目」的檔案是使用者自己的，不會刪。
-set -euo pipefail
+#
+# 不用 set -e：Containers 受系統保護，終端機沒被允許取用其他 App 的資料時，
+# 裡面有些檔案會刪不掉。刪不掉的記下來繼續刪下一個，最後一起說，不要刪到一半就停。
+set -uo pipefail
 export LC_ALL=C
 
 BUNDLE_ID="io.github.arthurdrive.arthurDriveApp"
@@ -37,10 +40,27 @@ fi
 pkill -f "Contents/MacOS/Arthur Drive" 2>/dev/null || true
 sleep 1
 
+failed=()
 for t in "${TARGETS[@]}"; do
   if [ -e "$t" ]; then
-    rm -rf "$t"
-    echo "已刪除：$t"
+    if rm -rf "$t" 2>/dev/null && [ ! -e "$t" ]; then
+      echo "已刪除：$t"
+    else
+      failed+=("$t")
+    fi
   fi
 done
-echo "==> 解除安裝完成"
+
+if [ "${#failed[@]}" -eq 0 ]; then
+  echo "==> 解除安裝完成"
+  exit 0
+fi
+echo
+echo "==> 以下項目沒有刪乾淨："
+for t in "${failed[@]}"; do
+  echo "  - $t"
+done
+echo "可能是「終端機」沒有被允許取用其他 App 的資料。"
+echo "請在 Finder 按 Shift-Command-G 貼上上面的路徑，把它丟到垃圾桶；"
+echo "或到「系統設定」→「隱私權與安全性」→「App 管理」允許「終端機」後再執行一次。"
+exit 1
