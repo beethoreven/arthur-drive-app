@@ -54,6 +54,8 @@ dependencies:
   arthur_drive:
     path: ../arthur-drive-dart
   material_ui: ^1.12.0
+  # 0.9 起要 cross_file ^0.4，跟 file_picker 13 衝突；file_picker 改用 cross_file 0.4 之後再升。
+  desktop_drop: ^0.8.0
 
 dev_dependencies:
   flutter_test:

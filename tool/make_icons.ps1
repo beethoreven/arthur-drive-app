@@ -126,6 +126,37 @@ function New-IconBitmap([int]$size, [bool]$mac = $false) {
     return $bitmap
 }
 
+# Android 8 以上的 adaptive icon 前景：透明底、只有深藍的線稿（背景另外是整片金色）。
+# 畫布 108dp，啟動器只露出中間約 72dp、一定看得到的是中間 66dp：線稿置中、占畫布的 62%，
+# 頭臉落在安全區裡，肩膀延伸到遮罩外面被切掉（跟舊式圖示一樣看得到整個半身）。
+function New-ForegroundBitmap([int]$size) {
+    $art = $bust
+    $bitmap = New-Object System.Drawing.Bitmap($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+        $graphics.Clear([System.Drawing.Color]::Transparent)
+        $side = $size * 0.62
+        $scale = $side / $art.Side
+        $graphics.TranslateTransform((($size - $side) / 2), (($size - $side) / 2))
+        $graphics.ScaleTransform($scale, $scale)
+        $graphics.TranslateTransform(-$art.X, -$art.Y)
+        $pen = New-Object System.Drawing.Pen($navyBottom, (($side * 0.0265) / $scale))
+        $pen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
+        $pen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+        $pen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+        foreach ($name in $art.Names) {
+            $graphics.DrawCurve($pen, (Get-Points $strokes[$name]), 0.4)
+        }
+        $pen.Dispose()
+    }
+    finally {
+        $graphics.Dispose()
+    }
+    return $bitmap
+}
+
 # 圖示裡的點陣圖：BITMAPINFOHEADER、由下往上的 BGRA 像素、全部是 0 的 AND 遮罩（透明度看 alpha）。
 function Get-DibBytes([System.Drawing.Bitmap]$bitmap) {
     $size = $bitmap.Width
@@ -255,6 +286,36 @@ Write-Icon (Join-Path $root 'windows\runner\resources\app_icon.ico') $sizes
 foreach ($pair in @(@('mdpi', 48), @('hdpi', 72), @('xhdpi', 96), @('xxhdpi', 144), @('xxxhdpi', 192))) {
     Save-Png $pair[1] "android\app\src\main\res\mipmap-$($pair[0])\ic_launcher.png"
 }
+# adaptive icon：前景 108dp（每個密度各一張），背景是金色，monochrome（主題圖示）用同一張前景的輪廓。
+foreach ($pair in @(@('mdpi', 108), @('hdpi', 162), @('xhdpi', 216), @('xxhdpi', 324), @('xxxhdpi', 432))) {
+    $relative = "android\app\src\main\res\mipmap-$($pair[0])\ic_launcher_foreground.png"
+    $bitmap = New-ForegroundBitmap $pair[1]
+    try { $bitmap.Save((Join-Path $root $relative), [System.Drawing.Imaging.ImageFormat]::Png) } finally { $bitmap.Dispose() }
+    Write-Output "已產生 $relative"
+}
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$anydpi = Join-Path $root 'android\app\src\main\res\mipmap-anydpi-v26'
+New-Item -ItemType Directory -Force -Path $anydpi | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $anydpi 'ic_launcher.xml'), @"
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <monochrome android:drawable="@mipmap/ic_launcher_foreground" />
+</adaptive-icon>
+
+"@.Replace("`r`n", "`n"), $utf8)
+$values = Join-Path $root 'android\app\src\main\res\values'
+New-Item -ItemType Directory -Force -Path $values | Out-Null
+$hex = '#{0:X2}{1:X2}{2:X2}' -f $gold.R, $gold.G, $gold.B
+[System.IO.File]::WriteAllText((Join-Path $values 'ic_launcher_background.xml'), @"
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">$hex</color>
+</resources>
+
+"@.Replace("`r`n", "`n"), $utf8)
+Write-Output '已產生 android 的 adaptive icon（mipmap-anydpi-v26\ic_launcher.xml、values\ic_launcher_background.xml）'
 foreach ($size in @(16, 32, 64, 128, 256, 512, 1024)) {
     Save-Png $size "macos\Runner\Assets.xcassets\AppIcon.appiconset\app_icon_$size.png" $true
 }

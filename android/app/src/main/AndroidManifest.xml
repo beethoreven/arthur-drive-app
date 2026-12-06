@@ -33,14 +33,16 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- 點阿舍雲網頁的網址（#space=…、#link=…）時打開 App；要網域根目錄的 assetlinks.json 驗證過才會生效。 -->
+            <!-- 點阿舍雲網頁的分享或連結網址（首頁加 #space=…、#link=…）時打開 App；要網域根目錄的 assetlinks.json 驗證過才會生效。
+                 只攔首頁本身：隱私權政策、下載頁等其他頁面照樣用瀏覽器開。 -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" />
                 <data android:host="arthur-drive.github.io" />
-                <data android:pathPrefix="/arthur-drive-web/" />
+                <data android:path="/arthur-drive-web/" />
+                <data android:path="/arthur-drive-web/index.html" />
             </intent-filter>
         </activity>
         <!-- 傳輸進行中讓系統知道 App 在工作（通知列會顯示）。 -->

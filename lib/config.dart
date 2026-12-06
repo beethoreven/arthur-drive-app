@@ -51,3 +51,6 @@ String get userAgent {
   final version = Platform.operatingSystemVersion.replaceAll(RegExp(r'[()\r\n]'), ' ').trim();
   return 'ArthurDriveApp/$appVersion ($os ${version.length > 60 ? version.substring(0, 60) : version})';
 }
+
+/// 最上面一層的名稱：擁有者的雲端硬碟、被分享的人的首頁、連結的路徑都從這裡開始。
+const driveRootName = '阿舍雲端硬碟';

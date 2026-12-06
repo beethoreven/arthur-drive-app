@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../config.dart';
 import '../services/files.dart';
@@ -102,12 +101,12 @@ class AccountScreen extends StatelessWidget {
           ListTile(
             leading: const Icon(Icons.public),
             title: const Text('打開阿舍雲網頁'),
-            onTap: () => launchUrl(Uri.parse(webUrl), mode: LaunchMode.externalApplication),
+            onTap: () => openWebPage(Uri.parse(webUrl)),
           ),
           ListTile(
             leading: const Icon(Icons.privacy_tip_outlined),
             title: const Text('隱私權政策'),
-            onTap: () => launchUrl(Uri.parse('${webUrl}privacy.html'), mode: LaunchMode.externalApplication),
+            onTap: () => openWebPage(Uri.parse('${webUrl}privacy.html')),
           ),
         ],
       ),

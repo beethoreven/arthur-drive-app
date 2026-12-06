@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:arthur_drive/arthur_drive.dart';
 import 'package:material_ui/material_ui.dart';
@@ -117,7 +118,7 @@ Future<void> showUpdateDialog(BuildContext context, UpdateInfo update) async {
       actions: [
         if (!update.required) TextButton(onPressed: () => Navigator.pop(context), child: const Text('之後再說')),
         FilledButton(
-          onPressed: () => launchUrl(update.url, mode: LaunchMode.externalApplication),
+          onPressed: () => openWebPage(update.url),
           child: const Text('去下載'),
         ),
       ],
@@ -192,3 +193,8 @@ IconData iconFor(Entry entry) {
       return Icons.insert_drive_file_outlined;
   }
 }
+
+/// 打開阿舍雲網站的頁面。Android 上首頁本身是 App Links 攔的網址，交給外部瀏覽器又會被送回 App，
+/// 所以 Android 一律在 App 裡的瀏覽器分頁（Custom Tabs）開；桌面用系統瀏覽器。
+Future<void> openWebPage(Uri url) =>
+    launchUrl(url, mode: Platform.isAndroid ? LaunchMode.inAppBrowserView : LaunchMode.externalApplication);

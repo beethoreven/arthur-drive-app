@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:arthur_drive/arthur_drive.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../config.dart';
 import '../services/files.dart';
@@ -13,14 +15,35 @@ import 'transfers_screen.dart';
 
 enum SortBy { name, mtime, size, type }
 
-/// 一個資料夾的內容：瀏覽、預覽、下載、上傳、新增資料夾、改名、搬移、刪除（照權限）。
+/// 版面的數字跟網頁（css/style.css）一致：內容最寬 1120 置中，清單包在圓角卡片裡，
+/// 寬度 720 以下把類型、時間、大小縮到檔名下面那一行。
+const double _maxContentWidth = 1120;
+const double _narrowWidth = 720;
+const double _typeColumn = 150, _mtimeColumn = 160, _sizeColumn = 96, _moreColumn = 44;
+
+/// 空間裡的路徑拆成一層一層（空字串＝最上層）。
+List<String> splitPath(String path) => path.split('/').where((s) => s.isNotEmpty).toList();
+
+/// 一個動作（⋮ 選單與右鍵選單、手機的底部選單共用同一份）。
+class _Act {
+  const _Act(this.icon, this.label, this.onTap, {this.destructive = false, this.group = 0});
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool destructive;
+
+  /// 不同的組之間畫一條分隔線。
+  final int group;
+}
+
+/// 一個資料夾的內容：瀏覽、預覽、下載、上傳（含拖曳）、新增資料夾、改名、搬移、刪除（照權限）。
 class BrowserScreen extends StatefulWidget {
   const BrowserScreen({super.key, required this.space, required this.path, this.isRoot = false});
 
   final Space space;
   final String path;
 
-  /// 首頁本身（只有一個空間時直接打開它）：返回鍵不離開。
+  /// 首頁本身（擁有者的雲端硬碟、經由連結打開的那一項）：返回鍵不離開。
   final bool isRoot;
 
   @override
@@ -35,6 +58,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
   int _generation = 0;
   SortBy _sort = SortBy.name;
   bool _descending = false;
+  bool _dragging = false;
+  // 手機的底部選單開著時把「新增」收起來，不讓選單蓋住它。
+  bool _sheetOpen = false;
+  final _addKey = GlobalKey();
 
   @override
   void initState() {
@@ -67,7 +94,17 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   Role get _role => _listing?.role ?? widget.space.role;
 
-  String get _title => widget.path.isEmpty ? widget.space.name : baseName(widget.path);
+  bool get _isDrive => widget.space.id == 'drive';
+
+  String get _title => widget.path.isNotEmpty ? baseName(widget.path) : (_isDrive ? driveRootName : widget.space.name);
+
+  /// 路徑：一律從「阿舍雲端硬碟」開始（被分享的人與連結，下一層是那一項的名稱）。
+  String get _breadcrumb {
+    final parts = <String>[driveRootName, if (!_isDrive) widget.space.name, ...splitPath(widget.path)];
+    return parts.join(' / ');
+  }
+
+  bool get _canUpload => _role.canWrite && (_listing?.isDir ?? !widget.space.isFile);
 
   List<Entry> get _sorted {
     final entries = List<Entry>.of(_listing?.entries ?? const []);
@@ -84,6 +121,15 @@ class _BrowserScreenState extends State<BrowserScreen> {
     });
     return entries;
   }
+
+  void _sortBy(SortBy value) => setState(() {
+        if (_sort == value) {
+          _descending = !_descending;
+        } else {
+          _sort = value;
+          _descending = value == SortBy.mtime || value == SortBy.size;
+        }
+      });
 
   // ------------------------------------------------------------ 動作
 
@@ -112,54 +158,153 @@ class _BrowserScreenState extends State<BrowserScreen> {
   }
 
   Future<void> _upload({bool folder = false}) async {
-    final state = AppScope.of(context, listen: false);
-    final picked = folder ? await pickFolder() : await pickFiles();
-    if (picked.isEmpty || !mounted) return;
-    // 同名的檔案：先問一次要不要覆蓋（覆蓋時舊的進垃圾桶，擁有者可以救回）。
-    final existing = {for (final e in _listing?.entries ?? const <Entry>[]) e.name};
-    final clashes = picked.where((p) => !p.relativePath.contains('/') && existing.contains(p.relativePath)).toList();
-    var overwrite = false;
-    if (clashes.isNotEmpty) {
-      final choice = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('已經有同名的檔案'),
-          content: Text('${clashes.map((c) => c.relativePath).take(5).join('、')}${clashes.length > 5 ? ' 等 ${clashes.length} 個' : ''}'
-              ' 已經在這個資料夾裡。要覆蓋嗎？（舊的會進垃圾桶）'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('跳過同名的')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('覆蓋')),
-          ],
-        ),
-      );
-      if (choice == null) return;
-      overwrite = choice;
+    final batch = folder ? await pickFolder() : UploadBatch(await pickFiles());
+    if (batch.isEmpty || !mounted) return;
+    await _queueBatch(batch);
+  }
+
+  /// 拖進視窗的檔案與資料夾。
+  Future<void> _dropped(DropDoneDetails details) async {
+    final paths = <String>[];
+    for (final item in details.files) {
+      // Mac 的沙盒：拖進來的東西要先取得存取權才讀得到（之後上傳時也要讀，所以不放掉）。
+      final bookmark = item.extraAppleBookmark;
+      if (Platform.isMacOS && bookmark != null && bookmark.isNotEmpty) {
+        await DesktopDrop.instance.startAccessingSecurityScopedResource(bookmark: bookmark);
+      }
+      paths.add(item.path);
     }
-    var added = 0;
-    for (final item in picked) {
-      final clash = clashes.contains(item);
-      if (clash && !overwrite) continue;
-      state.queue.addUpload(
-        space: widget.space.id,
+    final batch = await collectLocal(paths);
+    if (batch.isEmpty || !mounted) return;
+    await _queueBatch(batch);
+  }
+
+  /// 一批上傳：先建空的資料夾，每個檔案先問服務有沒有同名的（含資料夾裡的），
+  /// 有就問要不要覆蓋（可以「之後同名的檔案都這樣處理」，一批只問一次）；不覆蓋的列成「已略過」。
+  Future<void> _queueBatch(UploadBatch batch) async {
+    final state = AppScope.of(context, listen: false);
+    final client = state.client;
+    final space = widget.space.id;
+
+    var foldersMade = 0;
+    for (final dir in batch.emptyDirs) {
+      try {
+        await client.mkdir(space, joinPath(widget.path, dir));
+        foldersMade++;
+      } on Object catch (e) {
+        if (mounted) showSnack(context, '建不了資料夾「$dir」：${describeError(e)}', error: true);
+        return;
+      }
+    }
+
+    // 同名的檢查：幾個一起問，不要一個等一個。
+    final exists = List<bool>.filled(batch.files.length, false);
+    var next = 0;
+    Future<void> worker() async {
+      while (next < batch.files.length) {
+        final i = next++;
+        final item = batch.files[i];
+        try {
+          final size = await File(item.localPath).length();
+          exists[i] = await client.uploadCheck(space, joinPath(widget.path, item.relativePath), size);
+        } on ArthurDriveException catch (e) {
+          // 權限、大小、類型被拒絕的：照樣排進去，傳的時候會顯示原因；同名的資料夾也一樣。
+          if (e.code == 'exists') exists[i] = true;
+        } on Object {
+          // 連不上或讀不到本機檔案：排進去，由傳輸佇列處理（連不上會等，讀不到會顯示原因）。
+        }
+      }
+    }
+
+    await Future.wait([for (var w = 0; w < 6; w++) worker()]);
+    if (!mounted) return;
+
+    bool? rememberOverwrite;
+    final added = <String>[];
+    var skipped = 0;
+    final clashCount = exists.where((e) => e).length;
+    var asked = 0;
+    for (var i = 0; i < batch.files.length; i++) {
+      final item = batch.files[i];
+      var overwrite = false;
+      String? skip;
+      if (exists[i]) {
+        asked++;
+        var choice = rememberOverwrite;
+        if (choice == null) {
+          final answer = await _askOverwrite(item.relativePath, more: clashCount - asked);
+          if (!mounted) return;
+          if (answer == null) return; // 取消整批（還沒排進去的都不傳）
+          choice = answer.overwrite;
+          if (answer.remember) rememberOverwrite = choice;
+        }
+        if (choice) {
+          overwrite = true;
+        } else {
+          skip = '已略過（有同名的檔案）';
+          skipped++;
+        }
+      }
+      final job = state.queue.addUpload(
+        space: space,
         spaceName: widget.space.name,
         remotePath: joinPath(widget.path, item.relativePath),
         localPath: item.localPath,
         link: state.linkCode,
-        overwrite: clash,
+        overwrite: overwrite,
+        skipped: skip,
       );
-      added++;
+      if (skip == null) added.add(job.id);
     }
-    if (mounted && added > 0) showSnack(context, '已加入上傳：$added 個檔案');
-    unawaited(_refreshWhenUploaded());
+    if (!mounted) return;
+    final parts = <String>[
+      if (added.isNotEmpty) '已加入上傳：${added.length} 個檔案',
+      if (skipped > 0) '略過 $skipped 個同名的檔案',
+      if (foldersMade > 0) '建了 $foldersMade 個資料夾',
+    ];
+    if (parts.isNotEmpty) showSnack(context, parts.join('・'));
+    if (foldersMade > 0) unawaited(_load());
+    if (added.isNotEmpty) unawaited(_refreshWhenDone(added.toSet()));
   }
 
-  /// 這個資料夾的上傳完成時重新整理清單。
-  Future<void> _refreshWhenUploaded() async {
-    final state = AppScope.of(context, listen: false);
-    await for (final jobs in state.queue.changes) {
-      final mine = jobs.where((j) => j.kind == JobKind.upload && j.space == widget.space.id && parentPath(j.remotePath) == widget.path);
-      if (mine.every((j) => j.state.finished)) {
+  Future<({bool overwrite, bool remember})?> _askOverwrite(String path, {required int more}) {
+    var remember = false;
+    return showDialog<({bool overwrite, bool remember})>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setLocal) => AlertDialog(
+          title: const Text('已經有同名的檔案'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('「$path」已經在了。要覆蓋嗎？（舊的會進垃圾桶，擁有者可以救回）'),
+            if (more > 0)
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: remember,
+                onChanged: (v) => setLocal(() => remember = v ?? false),
+                title: Text('之後同名的檔案都這樣處理（還有 $more 個）'),
+              ),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+            TextButton(onPressed: () => Navigator.pop(context, (overwrite: false, remember: remember)), child: const Text('略過')),
+            FilledButton(onPressed: () => Navigator.pop(context, (overwrite: true, remember: remember)), child: const Text('覆蓋')),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 這次加入的上傳全部結束（不管傳到哪一層）才重新整理清單。
+  Future<void> _refreshWhenDone(Set<String> ids) async {
+    final queue = AppScope.of(context, listen: false).queue;
+    bool allDone(List<TransferJob> jobs) => jobs.where((j) => ids.contains(j.id)).every((j) => j.state.finished);
+    if (allDone(queue.jobs)) {
+      if (mounted) unawaited(_load());
+      return;
+    }
+    await for (final jobs in queue.changes) {
+      if (allDone(jobs)) {
         if (mounted) unawaited(_load());
         return;
       }
@@ -178,7 +323,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     final state = AppScope.of(context, listen: false);
     final name = await askText(context, '改名', initial: entry.name, validate: (v) => checkName(normalizeName(v)));
     if (name == null || name == entry.name || !mounted) return;
-    final ok = await guarded(context, () => state.client.rename(widget.space.id, entry.path, name));
+    final ok = await guarded(context, () => state.client.rename(widget.space.id, entry.path, normalizeName(name)));
     if (ok != null) unawaited(_load());
   }
 
@@ -192,7 +337,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     final ok = await guarded(context, () => state.client.move(widget.space.id, entry.path, target));
     if (ok != null) {
       unawaited(_load());
-      if (mounted) showSnack(context, '已搬到 /${target.isEmpty ? '' : target}');
+      if (mounted) showSnack(context, '已搬到「${[_isDrive ? driveRootName : widget.space.name, ...splitPath(target)].join(' / ')}」');
     }
   }
 
@@ -220,59 +365,190 @@ class _BrowserScreenState extends State<BrowserScreen> {
     if (mounted) showSnack(context, '已複製網址');
   }
 
-  void _showActions(Entry entry) {
+  List<_Act> _actionsFor(Entry entry) {
     final role = _role;
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(title: Text(entry.name, maxLines: 2), subtitle: Text(_describe(entry))),
-            const Divider(height: 1),
-            if (!entry.isDir && entry.preview != null && entry.preview != PreviewKind.video)
-              _action(context, Icons.visibility_outlined, '預覽', () => _open(entry)),
-            if (!entry.isDir) _action(context, Icons.download_outlined, '下載', () => _download(entry)),
-            if (entry.isDir) _action(context, Icons.folder_open, '打開', () => _open(entry)),
-            _action(context, Icons.link, '複製網址', () => _copyLink(entry)),
-            if (role.canManage) _action(context, Icons.drive_file_rename_outline, '改名', () => _rename(entry)),
-            if (role.canManage) _action(context, Icons.drive_file_move_outline, '搬到…', () => _move(entry)),
-            if (role.canWrite) _action(context, Icons.delete_outline, '刪除', () => _delete(entry), destructive: true),
-          ],
-        ),
-      ),
-    );
+    return [
+      if (!entry.isDir && entry.preview != null && entry.preview != PreviewKind.video)
+        _Act(Icons.visibility_outlined, '預覽', () => _open(entry)),
+      if (entry.isDir) _Act(Icons.folder_open, '打開', () => _open(entry)),
+      if (!entry.isDir) _Act(Icons.download_outlined, '下載', () => _download(entry)),
+      _Act(Icons.link, '複製網址', () => _copyLink(entry)),
+      if (role.canManage) _Act(Icons.drive_file_rename_outline, '改名', () => _rename(entry), group: 1),
+      if (role.canManage) _Act(Icons.drive_file_move_outline, '搬到…', () => _move(entry), group: 1),
+      if (role.canWrite) _Act(Icons.delete_outline, '刪除', () => _delete(entry), destructive: true, group: 2),
+    ];
   }
 
-  Widget _action(BuildContext sheet, IconData icon, String label, VoidCallback onTap, {bool destructive = false}) {
-    final color = destructive ? Theme.of(sheet).colorScheme.error : null;
-    return ListTile(
-      leading: Icon(icon, color: color),
-      title: Text(label, style: TextStyle(color: color)),
-      onTap: () {
-        Navigator.pop(sheet);
-        onTap();
-      },
+  List<_Act> get _addActions => [
+        _Act(Icons.upload_file, '上傳檔案', () => _upload()),
+        // 手機不做上傳資料夾（Android 讀不到選到的資料夾的路徑）。
+        if (isDesktop) _Act(Icons.drive_folder_upload, '上傳資料夾', () => _upload(folder: true)),
+        if (_role.canManage) _Act(Icons.create_new_folder_outlined, '新增資料夾', _newFolder, group: 1),
+      ];
+
+  /// 桌面：在 ⋮ 旁邊（或滑鼠右鍵的位置）跳出小選單。手機：精簡的底部選單。
+  void _showActions(Entry entry, {RelativeRect? at}) {
+    final acts = _actionsFor(entry);
+    if (isDesktop) {
+      _popupMenu(acts, at ?? _centerRect());
+    } else {
+      _bottomSheet(acts, title: entry.name, subtitle: _describe(entry));
+    }
+  }
+
+  void _showAddMenu() {
+    final acts = _addActions;
+    if (isDesktop) {
+      final box = _addKey.currentContext?.findRenderObject() as RenderBox?;
+      _popupMenu(acts, box == null ? _centerRect() : _rectOf(box));
+    } else {
+      _bottomSheet(acts);
+    }
+  }
+
+  RelativeRect _rectOf(RenderBox box) {
+    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final topLeft = box.localToGlobal(Offset.zero, ancestor: overlay);
+    return RelativeRect.fromRect(topLeft & box.size, Offset.zero & overlay.size);
+  }
+
+  RelativeRect _pointRect(Offset global) {
+    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final local = overlay.globalToLocal(global);
+    return RelativeRect.fromRect(local & const Size(1, 1), Offset.zero & overlay.size);
+  }
+
+  RelativeRect _centerRect() {
+    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+    return RelativeRect.fromRect(overlay.size.center(Offset.zero) & const Size(1, 1), Offset.zero & overlay.size);
+  }
+
+  Future<void> _popupMenu(List<_Act> acts, RelativeRect position) async {
+    final theme = Theme.of(context);
+    final items = <PopupMenuEntry<int>>[];
+    for (var i = 0; i < acts.length; i++) {
+      if (i > 0 && acts[i].group != acts[i - 1].group) items.add(const PopupMenuDivider());
+      final act = acts[i];
+      final color = act.destructive ? theme.colorScheme.error : null;
+      items.add(PopupMenuItem<int>(
+        value: i,
+        height: 40,
+        child: Row(children: [
+          Icon(act.icon, size: 20, color: color),
+          const SizedBox(width: 12),
+          Text(act.label, style: TextStyle(color: color)),
+        ]),
+      ));
+    }
+    final chosen = await showMenu<int>(context: context, position: position, items: items);
+    if (chosen != null && mounted) acts[chosen].onTap();
+  }
+
+  Future<void> _bottomSheet(List<_Act> acts, {String? title, String? subtitle}) async {
+    final theme = Theme.of(context);
+    setState(() => _sheetOpen = true);
+    final chosen = await showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (title != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleSmall),
+                if (subtitle != null) Text(subtitle, style: theme.textTheme.bodySmall),
+              ]),
+            ),
+          for (var i = 0; i < acts.length; i++) ...[
+            if (i > 0 && acts[i].group != acts[i - 1].group) const Divider(height: 8, indent: 20, endIndent: 20),
+            ListTile(
+              dense: true,
+              visualDensity: VisualDensity.compact,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+              leading: Icon(acts[i].icon, size: 20, color: acts[i].destructive ? theme.colorScheme.error : null),
+              title: Text(acts[i].label, style: TextStyle(color: acts[i].destructive ? theme.colorScheme.error : null)),
+              onTap: () => Navigator.pop(sheet, i),
+            ),
+          ],
+          const SizedBox(height: 8),
+        ]),
+      ),
     );
+    if (mounted) setState(() => _sheetOpen = false);
+    if (chosen != null && mounted) acts[chosen].onTap();
   }
 
   String _describe(Entry entry) {
     final parts = <String>[
-      entry.typeName.isNotEmpty ? entry.typeName : (entry.isDir ? '資料夾' : '檔案'),
+      _typeOf(entry),
       if (entry.size != null) formatBytes(entry.size!),
       if (entry.mtime != null) formatDate(entry.mtime),
     ];
     return parts.join('・');
   }
 
+  String _typeOf(Entry entry) => entry.typeName.isNotEmpty ? entry.typeName : (entry.isDir ? '資料夾' : '檔案');
+
   // ------------------------------------------------------------ 畫面
 
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
-    final role = _role;
-    final canUpload = role.canWrite && (_listing?.isDir ?? !widget.space.isFile);
+    final theme = Theme.of(context);
+    final canUpload = _canUpload;
+    Widget body = Column(
+      children: [
+        OfflineBanner(onRetry: _load),
+        if (state.link != null) _LinkBar(onLeave: state.session != null || state.linkCode != null ? state.leaveLink : null),
+        const UploadProgressStrip(),
+        Expanded(
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: _maxContentWidth + 32),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                child: Column(children: [
+                  if (_listing?.quota != null) ...[_QuotaBar(quota: _listing!.quota!), const SizedBox(height: 12)],
+                  Expanded(child: _content()),
+                ]),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+    if (isDesktop && canUpload) {
+      body = DropTarget(
+        // 上面疊了別的畫面時不收（被蓋住的資料夾也會收到拖進來的東西）。
+        enable: ModalRoute.of(context)?.isCurrent ?? true,
+        onDragEntered: (_) => setState(() => _dragging = true),
+        onDragExited: (_) => setState(() => _dragging = false),
+        onDragDone: (details) {
+          setState(() => _dragging = false);
+          unawaited(_dropped(details));
+        },
+        child: Stack(children: [
+          body,
+          if (_dragging)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Container(
+                  margin: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primaryContainer.withValues(alpha: 0.85),
+                    border: Border.all(color: theme.colorScheme.primary, width: 2),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  alignment: Alignment.center,
+                  child: Text('放開就上傳到「$_title」', style: theme.textTheme.titleMedium),
+                ),
+              ),
+            ),
+        ]),
+      );
+    }
     return PopScope(
       canPop: !widget.isRoot,
       child: Scaffold(
@@ -281,25 +557,15 @@ class _BrowserScreenState extends State<BrowserScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(_title, overflow: TextOverflow.ellipsis),
-              if (widget.path.isNotEmpty)
-                Text('${widget.space.name}／${widget.path}',
-                    style: Theme.of(context).textTheme.bodySmall, overflow: TextOverflow.ellipsis),
+              if (!(_isDrive && widget.path.isEmpty))
+                Text(_breadcrumb, style: theme.textTheme.bodySmall, overflow: TextOverflow.ellipsis),
             ],
           ),
           actions: [
-            PopupMenuButton<Object>(
+            PopupMenuButton<SortBy>(
               tooltip: '排序',
               icon: const Icon(Icons.sort),
-              onSelected: (value) => setState(() {
-                if (value is SortBy) {
-                  if (_sort == value) {
-                    _descending = !_descending;
-                  } else {
-                    _sort = value;
-                    _descending = value == SortBy.mtime || value == SortBy.size;
-                  }
-                }
-              }),
+              onSelected: _sortBy,
               itemBuilder: (_) => [
                 for (final (value, label) in [
                   (SortBy.name, '名稱'),
@@ -312,40 +578,18 @@ class _BrowserScreenState extends State<BrowserScreen> {
             ),
             const TransfersButton(),
             if (widget.isRoot) const AccountButton(),
+            const SizedBox(width: 8),
           ],
         ),
-        body: Column(
-          children: [
-            OfflineBanner(onRetry: _load),
-            if (state.link != null) _LinkBar(onLeave: state.session != null || state.linkCode != null ? state.leaveLink : null),
-            if (_listing?.quota != null) _QuotaBar(quota: _listing!.quota!),
-            Expanded(child: _content()),
-          ],
-        ),
-        floatingActionButton: canUpload
+        body: body,
+        floatingActionButton: canUpload && !_sheetOpen
             ? FloatingActionButton.extended(
-                onPressed: () => _showAddMenu(role),
+                key: _addKey,
+                onPressed: _showAddMenu,
                 icon: const Icon(Icons.add),
                 label: const Text('新增'),
               )
             : null,
-      ),
-    );
-  }
-
-  void _showAddMenu(Role role) {
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheet) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _action(sheet, Icons.upload_file, '上傳檔案', () => _upload()),
-            if (isDesktop) _action(sheet, Icons.drive_folder_upload, '上傳資料夾', () => _upload(folder: true)),
-            if (role.canManage) _action(sheet, Icons.create_new_folder_outlined, '新增資料夾', _newFolder),
-          ],
-        ),
       ),
     );
   }
@@ -369,36 +613,187 @@ class _BrowserScreenState extends State<BrowserScreen> {
       // 只分享了一個檔案。
       final file = listing.file!;
       return ListView(children: [
-        ListTile(leading: Icon(iconFor(file)), title: Text(file.name), subtitle: Text(_describe(file)), onTap: () => _open(file)),
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: Wrap(spacing: 12, children: [
-            if (file.preview != null) FilledButton.icon(onPressed: () => _open(file), icon: const Icon(Icons.visibility_outlined), label: const Text('預覽')),
-            OutlinedButton.icon(onPressed: () => _download(file), icon: const Icon(Icons.download_outlined), label: const Text('下載')),
-          ]),
-        ),
+        _Card(child: _EntryRow(entry: file, wide: false, describe: _describe(file), typeName: _typeOf(file), onTap: () => _open(file))),
+        const SizedBox(height: 12),
+        Wrap(spacing: 12, children: [
+          if (file.preview != null) FilledButton.icon(onPressed: () => _open(file), icon: const Icon(Icons.visibility_outlined), label: const Text('預覽')),
+          OutlinedButton.icon(onPressed: () => _download(file), icon: const Icon(Icons.download_outlined), label: const Text('下載')),
+        ]),
       ]);
     }
     final entries = _sorted;
-    return RefreshIndicator(
-      onRefresh: _load,
-      child: entries.isEmpty
-          ? ListView(children: const [SizedBox(height: 120), Center(child: Text('這個資料夾是空的'))])
-          : ListView.builder(
-              padding: const EdgeInsets.only(bottom: 96),
-              itemCount: entries.length,
+    return LayoutBuilder(builder: (context, constraints) {
+      final wide = constraints.maxWidth > _narrowWidth;
+      if (entries.isEmpty) {
+        return RefreshIndicator(
+          onRefresh: _load,
+          child: ListView(children: [
+            const SizedBox(height: 120),
+            Center(child: Text(_canUpload && isDesktop ? '這個資料夾是空的（可以把檔案拖進來上傳）' : '這個資料夾是空的')),
+          ]),
+        );
+      }
+      final theme = Theme.of(context);
+      final divider = Divider(height: 1, thickness: 1, color: theme.colorScheme.outlineVariant);
+      return RefreshIndicator(
+        onRefresh: _load,
+        child: CustomScrollView(slivers: [
+          DecoratedSliver(
+            decoration: BoxDecoration(
+              border: Border.all(color: theme.colorScheme.outlineVariant),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            sliver: SliverList.separated(
+              itemCount: entries.length + (wide ? 1 : 0),
+              separatorBuilder: (_, _) => divider,
               itemBuilder: (context, i) {
-                final entry = entries[i];
-                return ListTile(
-                  leading: Icon(iconFor(entry), color: entry.isDir ? Theme.of(context).colorScheme.primary : null),
-                  title: Text(entry.name, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(_describe(entry), overflow: TextOverflow.ellipsis),
-                  trailing: IconButton(icon: const Icon(Icons.more_vert), tooltip: '更多', onPressed: () => _showActions(entry)),
-                  onTap: () => _open(entry),
-                  onLongPress: () => _showActions(entry),
+                if (wide && i == 0) return _Header(sort: _sort, descending: _descending, onSort: _sortBy);
+                final entry = entries[wide ? i - 1 : i];
+                return GestureDetector(
+                  onSecondaryTapDown: isDesktop ? (d) => _showActions(entry, at: _pointRect(d.globalPosition)) : null,
+                  child: _EntryRow(
+                    entry: entry,
+                    wide: wide,
+                    describe: _describe(entry),
+                    typeName: _typeOf(entry),
+                    onTap: () => _open(entry),
+                    onLongPress: isDesktop ? null : () => _showActions(entry),
+                    onMore: (button) => _showActions(entry, at: isDesktop ? _rectOf(button) : null),
+                  ),
                 );
               },
             ),
+          ),
+          // 底部留空間給「新增」。
+          const SliverToBoxAdapter(child: SizedBox(height: 96)),
+        ]),
+      );
+    });
+  }
+}
+
+/// 圓角、細邊框的卡片（只分享一個檔案時用）。
+class _Card extends StatelessWidget {
+  const _Card({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: child,
+    );
+  }
+}
+
+/// 寬版的欄位標題（點了照那一欄排序，再點一次反過來）。
+class _Header extends StatelessWidget {
+  const _Header({required this.sort, required this.descending, required this.onSort});
+  final SortBy sort;
+  final bool descending;
+  final ValueChanged<SortBy> onSort;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme.labelMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant);
+    Widget cell(SortBy by, String label, {double? width, bool end = false}) {
+      final text = InkWell(
+        onTap: () => onSort(by),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Row(mainAxisAlignment: end ? MainAxisAlignment.end : MainAxisAlignment.start, children: [
+            Text(label, style: style),
+            if (sort == by) Text(descending ? ' ▼' : ' ▲', style: style),
+          ]),
+        ),
+      );
+      return width == null ? Expanded(child: text) : SizedBox(width: width, child: text);
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Row(children: [
+        const SizedBox(width: 24 + 12),
+        cell(SortBy.name, '名稱'),
+        cell(SortBy.type, '類型', width: _typeColumn),
+        cell(SortBy.mtime, '修改時間', width: _mtimeColumn),
+        cell(SortBy.size, '大小', width: _sizeColumn, end: true),
+        const SizedBox(width: _moreColumn),
+      ]),
+    );
+  }
+}
+
+/// 一列：圖示 24、跟名稱隔 12、每列至少 50 高、左右內距 8。寬版另外有類型／修改時間／大小三欄。
+class _EntryRow extends StatelessWidget {
+  const _EntryRow({
+    required this.entry,
+    required this.wide,
+    required this.describe,
+    required this.typeName,
+    required this.onTap,
+    this.onLongPress,
+    this.onMore,
+  });
+
+  final Entry entry;
+  final bool wide;
+  final String describe;
+  final String typeName;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final void Function(RenderBox button)? onMore;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final small = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final icon = Icon(iconFor(entry), size: 24, color: entry.isDir ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant);
+    final name = Text(entry.name, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodyMedium);
+    return InkWell(
+      onTap: onTap,
+      onLongPress: onLongPress,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 50),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Row(children: [
+            icon,
+            const SizedBox(width: 12),
+            if (wide) ...[
+              Expanded(child: name),
+              SizedBox(width: _typeColumn, child: Text(typeName, overflow: TextOverflow.ellipsis, style: small)),
+              SizedBox(width: _mtimeColumn, child: Text(entry.mtime == null ? '' : formatDate(entry.mtime), style: small)),
+              SizedBox(
+                width: _sizeColumn,
+                child: Text(entry.size == null ? '' : formatBytes(entry.size!), textAlign: TextAlign.end, style: small),
+              ),
+            ] else
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                  name,
+                  const SizedBox(height: 2),
+                  Text(describe, overflow: TextOverflow.ellipsis, style: small),
+                ]),
+              ),
+            SizedBox(
+              width: _moreColumn,
+              child: onMore == null
+                  ? null
+                  : Builder(
+                      builder: (button) => IconButton(
+                        icon: const Icon(Icons.more_vert, size: 20),
+                        tooltip: '更多',
+                        onPressed: () => onMore!(button.findRenderObject()! as RenderBox),
+                      ),
+                    ),
+            ),
+          ]),
+        ),
+      ),
     );
   }
 }
@@ -431,18 +826,15 @@ class _QuotaBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final fraction = quota.limit <= 0 ? 0.0 : (quota.used / quota.limit).clamp(0.0, 1.0);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('這個資料夾的空間：${formatBytes(quota.used)} / ${formatBytes(quota.limit)}', style: Theme.of(context).textTheme.bodySmall),
-        const SizedBox(height: 4),
-        LinearProgressIndicator(value: fraction),
-      ]),
-    );
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text('這個資料夾的空間：${formatBytes(quota.used)} / ${formatBytes(quota.limit)}', style: Theme.of(context).textTheme.bodySmall),
+      const SizedBox(height: 4),
+      LinearProgressIndicator(value: fraction),
+    ]);
   }
 }
 
-/// 選一個資料夾（搬移的目的地）。
+/// 選一個資料夾（搬移的目的地）。只在同一個空間裡選，不能搬出被分享的範圍。
 class FolderPicker extends StatefulWidget {
   const FolderPicker({super.key, required this.space, required this.start, required this.moving});
   final Space space;
@@ -484,11 +876,14 @@ class _FolderPickerState extends State<FolderPicker> {
     }
   }
 
+  String get _label =>
+      [widget.space.id == 'drive' ? driveRootName : widget.space.name, ...splitPath(_path)].join(' / ');
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text('搬到：/${_path.isEmpty ? '' : _path}'),
+        title: Text('搬到：$_label', overflow: TextOverflow.ellipsis),
         leading: IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context)),
       ),
       body: _error != null

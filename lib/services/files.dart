@@ -27,21 +27,60 @@ Future<List<PickedUpload>> pickFiles() async {
   return picked;
 }
 
+/// 要上傳的一批：檔案，加上沒有任何檔案的資料夾（這些要另外建，跟網頁一樣）。
+class UploadBatch {
+  const UploadBatch(this.files, [this.emptyDirs = const []]);
+  final List<PickedUpload> files;
+
+  /// 相對於目前資料夾的路徑，上層一定排在下層前面。
+  final List<String> emptyDirs;
+
+  bool get isEmpty => files.isEmpty && emptyDirs.isEmpty;
+}
+
 /// 選一個資料夾，連同裡面所有的檔案一起上傳（保留資料夾結構）。只有桌面版（Android 讀不到選到的資料夾的路徑）。
-Future<List<PickedUpload>> pickFolder() async {
+Future<UploadBatch> pickFolder() async {
   final uri = await FilePicker.pickDirectory(dialogTitle: '選擇要上傳的資料夾');
-  if (uri == null || uri.scheme != 'file') return const [];
-  final root = Directory(uri.toFilePath());
-  final rootName = normalizeName(root.uri.pathSegments.where((s) => s.isNotEmpty).last);
-  final picked = <PickedUpload>[];
-  await for (final entity in root.list(recursive: true, followLinks: false)) {
-    if (entity is! File) continue;
-    final relative = entity.path.substring(root.path.length).replaceAll('\\', '/').replaceAll(RegExp(r'^/+'), '');
-    final segments = relative.split('/').map(normalizeName).toList();
-    if (segments.any((s) => checkName(s) != null)) continue; // 阿舍雲放不下的名稱跳過
-    picked.add(PickedUpload(entity.path, [rootName, ...segments].join('/')));
+  if (uri == null || uri.scheme != 'file') return const UploadBatch([]);
+  return collectLocal([uri.toFilePath()]);
+}
+
+/// 本機的檔案與資料夾（拖進視窗的、選到的資料夾）整理成一批：檔案放在目前的資料夾，
+/// 資料夾保留結構（「資料夾名稱/子資料夾/檔名」）。阿舍雲放不下的名稱跳過。
+Future<UploadBatch> collectLocal(List<String> paths) async {
+  final files = <PickedUpload>[];
+  final dirs = <String>{};
+  final withFiles = <String>{};
+  for (final path in paths) {
+    if (await FileSystemEntity.isDirectory(path)) {
+      final root = Directory(path);
+      final rootName = normalizeName(root.uri.pathSegments.where((s) => s.isNotEmpty).last);
+      if (checkName(rootName) != null) continue;
+      dirs.add(rootName);
+      await for (final entity in root.list(recursive: true, followLinks: false)) {
+        final relative = entity.path.substring(root.path.length).replaceAll('\\', '/').replaceAll(RegExp(r'^/+'), '');
+        final segments = relative.split('/').map(normalizeName).toList();
+        if (segments.any((s) => checkName(s) != null)) continue;
+        final full = [rootName, ...segments].join('/');
+        if (entity is Directory) {
+          dirs.add(full);
+        } else if (entity is File) {
+          files.add(PickedUpload(entity.path, full));
+          final parts = full.split('/');
+          for (var i = 1; i < parts.length; i++) {
+            withFiles.add(parts.sublist(0, i).join('/'));
+          }
+        }
+      }
+    } else if (await FileSystemEntity.isFile(path)) {
+      final name = normalizeName(File(path).uri.pathSegments.last);
+      if (checkName(name) == null) files.add(PickedUpload(path, name));
+    }
   }
-  return picked;
+  // 有檔案的資料夾，上傳時服務會順便建；底下沒有任何檔案的才另外建（上層先建）。
+  final empty = dirs.where((d) => !withFiles.contains(d)).toList()
+    ..sort((a, b) => '/'.allMatches(a).length.compareTo('/'.allMatches(b).length));
+  return UploadBatch(files, empty);
 }
 
 Future<String> _copyToCache(PlatformFile file) async {

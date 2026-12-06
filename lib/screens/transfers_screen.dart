@@ -98,7 +98,7 @@ class _JobTile extends StatelessWidget {
       JobState.needsLogin => '登入已失效，重新登入後繼續',
       JobState.failed => job.message ?? '失敗',
       JobState.done => upload ? (job.result == 'unchanged' ? '完成（內容一樣，沒有變動）' : '完成') : '已下載',
-      JobState.cancelled => '已取消',
+      JobState.cancelled => job.message ?? '已取消',
     };
     return ListTile(
       leading: Icon(upload ? Icons.upload : Icons.download,
@@ -125,6 +125,80 @@ class _JobTile extends StatelessWidget {
         JobState.failed || JobState.cancelled => IconButton(tooltip: '重試', icon: const Icon(Icons.replay), onPressed: () => state.queue.retry(job.id)),
         JobState.done => null,
         _ => IconButton(tooltip: '取消', icon: const Icon(Icons.close), onPressed: () => state.queue.cancel(job.id)),
+      },
+    );
+  }
+}
+
+/// 目前畫面上的小進度條：有上傳在進行時，所有上傳合成一條總進度（「上傳中 2 / 5」），點它打開「傳輸」頁。
+/// 這一批全部結束（成功、失敗或取消）就收起來，下次上傳重新算。
+class UploadProgressStrip extends StatefulWidget {
+  const UploadProgressStrip({super.key});
+
+  @override
+  State<UploadProgressStrip> createState() => _UploadProgressStripState();
+}
+
+class _UploadProgressStripState extends State<UploadProgressStrip> {
+  // 這一批看過的上傳（不只還在跑的，結束的也算進分母）。
+  final Set<String> _batch = {};
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    return StreamBuilder<List<TransferJob>>(
+      stream: state.queue.changes,
+      initialData: state.queue.jobs,
+      builder: (context, snapshot) {
+        final uploads = (snapshot.data ?? const <TransferJob>[]).where((j) => j.kind == JobKind.upload).toList();
+        final active = uploads.where((j) => !j.state.finished).toList();
+        if (active.isEmpty) {
+          _batch.clear();
+          return const SizedBox.shrink();
+        }
+        _batch.addAll(active.map((j) => j.id));
+        final batch = uploads.where((j) => _batch.contains(j.id)).toList();
+        final finished = batch.where((j) => j.state.finished).length;
+        final failed = batch.where((j) => j.state == JobState.failed).length;
+        var total = 0, done = 0;
+        var known = true;
+        for (final job in batch) {
+          if (job.total < 0) {
+            known = false;
+            continue;
+          }
+          total += job.total;
+          done += job.state == JobState.done ? job.total : job.done.clamp(0, job.total);
+        }
+        final waiting = active.every((j) => j.state == JobState.offline || j.state == JobState.needsLogin);
+        final theme = Theme.of(context);
+        final label = StringBuffer(waiting ? '等待連線・已完成 $finished / ${batch.length}' : '上傳中 $finished / ${batch.length}');
+        if (failed > 0) label.write('・$failed 個失敗');
+        return Material(
+          color: theme.colorScheme.surfaceContainerHigh,
+          child: InkWell(
+            onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const TransfersScreen())),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                Row(children: [
+                  Icon(Icons.upload, size: 16, color: theme.colorScheme.primary),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(label.toString(), style: theme.textTheme.bodySmall)),
+                  Text('查看', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.primary)),
+                ]),
+                const SizedBox(height: 6),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(2),
+                  child: LinearProgressIndicator(
+                    minHeight: 3,
+                    value: waiting ? 0 : (known && total > 0 ? done / total : null),
+                  ),
+                ),
+              ]),
+            ),
+          ),
+        );
       },
     );
   }
