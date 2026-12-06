@@ -1,7 +1,6 @@
 import 'package:arthur_drive/arthur_drive.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../services/background.dart';
 import '../services/files.dart';
 import '../widgets/common.dart';
 
@@ -55,12 +54,6 @@ class TransfersScreen extends StatelessWidget {
       ),
       body: Column(
         children: [
-          ValueListenableBuilder<bool>(
-            valueListenable: Background.instance.inTray,
-            builder: (context, inTray, _) => inTray
-                ? const ListTile(leading: Icon(Icons.info_outline), title: Text('視窗關掉後會在系統匣繼續傳，傳完自動結束。'))
-                : const SizedBox.shrink(),
-          ),
           Expanded(
             child: StreamBuilder<List<TransferJob>>(
               stream: queue.changes,

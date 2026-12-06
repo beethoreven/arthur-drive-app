@@ -1,6 +1,9 @@
 /// 傳輸在背景繼續：
 /// - Android：有東西在傳時開一個前景服務（通知列顯示「正在傳輸」），App 切到背景也不會被系統停掉。
-/// - Windows／Mac：關掉視窗時如果還在傳，縮到系統匣（Mac 是選單列）繼續傳，傳完才真的結束。
+/// - Windows／Mac：按視窗的 X 不會結束 App，只把視窗收起來，傳輸照常在背景繼續。
+///   - Mac：跟一般 Mac App 一樣留在 Dock，點 Dock 的圖示打開視窗；要結束按 ⌘Q（或 Dock 選單的「結束」）。
+///   - Windows：一直留在系統匣，點圖示打開視窗；要結束從系統匣圖示的右鍵選單選「結束」。
+///     再開一次 App 也會把收起來的視窗叫回來（見 windows/runner/main.cpp）。
 library;
 
 import 'dart:async';
@@ -16,15 +19,10 @@ class Background {
   static final instance = Background._();
 
   bool _active = false;
-  bool _hidden = false;
-  bool _quitWhenDone = false;
   bool _serviceRunning = false;
   bool _allowClose = false;
   win.Window? _window;
   tray.TrayIcon? _tray;
-
-  /// 視窗被縮到系統匣、還在傳時，畫面上要顯示的事（例如「傳完會自動結束」）。
-  final ValueNotifier<bool> inTray = ValueNotifier(false);
 
   bool get active => _active;
 
@@ -50,10 +48,12 @@ class Background {
       _window = window;
       window?.addListener((event) {
         if (event is win.WindowCloseRequestedEvent && !_allowClose) {
+          // 按 X 只把視窗收起來，不結束 App（Mac 由 AppDelegate 處理點 Dock 圖示時再打開）。
           event.request.cancel();
-          unawaited(_onCloseRequested());
+          window.hide();
         }
       });
+      if (Platform.isWindows) _showTray();
     }
   }
 
@@ -67,7 +67,6 @@ class Background {
       _androidCount = count;
       _androidChain = _androidChain.then((_) => _android(active, count));
     }
-    if (!active && _quitWhenDone) _quit();
   }
 
   bool _androidActive = false;
@@ -102,29 +101,17 @@ class Background {
 
   // ------------------------------------------------------------ 桌面
 
-  Future<void> _onCloseRequested() async {
-    if (!_active) {
-      _quit();
-      return;
-    }
-    // 還在傳：縮到系統匣，傳完自動結束。
-    _quitWhenDone = true;
-    _hidden = true;
-    inTray.value = true;
-    _showTray();
-    _window?.hide();
-  }
-
+  /// Windows 的系統匣圖示：App 開著就一直在，點一下打開視窗，右鍵選單可以結束。
   void _showTray() {
     if (_tray != null) return;
     final icon = tray.TrayIcon.create();
     if (icon == null) return;
     icon.icon = tray.ImageAsset.fromAsset('assets/tray.png');
-    icon.setTooltip('阿舍雲端硬碟：正在傳輸，傳完會自動結束');
+    icon.setTooltip('阿舍雲端硬碟');
     final menu = tray.Menu.create();
     if (menu != null) {
       final show = tray.MenuItem.createWithLabelAndType('打開阿舍雲端硬碟', tray.MenuItemType.normal);
-      final quit = tray.MenuItem.createWithLabelAndType('停止傳輸並結束', tray.MenuItemType.normal);
+      final quit = tray.MenuItem.createWithLabelAndType('結束阿舍雲端硬碟', tray.MenuItemType.normal);
       show?.addListener((e) {
         if (e is tray.MenuItemClickedEvent) _show();
       });
@@ -151,13 +138,8 @@ class Background {
   }
 
   void _show() {
-    if (!_hidden) return;
-    _hidden = false;
-    _quitWhenDone = false;
-    inTray.value = false;
     _window?.show();
     _window?.focus();
-    _hideTray();
   }
 
   void _quit() {
