@@ -81,7 +81,16 @@ class AppState extends ChangeNotifier {
   bool get isOwner => me?.isOwner ?? false;
   String? get email => link?.email ?? session?.email ?? me?.email;
 
+  /// 排進傳輸佇列時記下的帳號：有帶登入憑證才記；經由公開連結（不帶憑證）記 null。
+  String? get transferAccount => client.token == null ? null : session?.email;
+
+  /// 目前的身分（連結＋登入的帳號）。批次動作開始時記下，中途換了（換帳號、打開別的連結、登出）就停下來。
+  String get identity => '${linkCode ?? ''}\n${session?.email ?? ''}';
+
   Completer<void>? _reauth;
+
+  /// 叫出重新登入時原本登入的帳號：重新登入成別的帳號時，等著的請求不重送。
+  String? _reauthAccount;
   final _routes = StreamController<DriveRoute>.broadcast();
 
   /// 進到 ready 之後要打開的位置（畫面聽這個）。
@@ -89,15 +98,6 @@ class AppState extends ChangeNotifier {
 
   Future<void> init() async {
     final support = await getApplicationSupportDirectory();
-    queue = TransferQueue(
-      store: File('${support.path}${Platform.pathSeparator}transfers.json'),
-      clientFor: (code) => UserClient(baseUrl: Uri.parse(apiBase), userAgent: userAgent)
-        ..token = session?.token
-        ..link = code,
-      schedule: () => schedule,
-      regainAccess: Platform.isMacOS ? _regainMacAccess : null,
-    );
-    queue.changes.listen(_onTransfers);
     client.reauthenticate = _reauthenticate;
     try {
       final saved = await _storage.read(key: _sessionKey);
@@ -105,6 +105,18 @@ class AppState extends ChangeNotifier {
     } on Object {
       session = null;
     }
+    queue = TransferQueue(
+      store: File('${support.path}${Platform.pathSeparator}transfers.json'),
+      // 只帶排進來時那個帳號的登入憑證：現在登入的不是它就不帶（佇列本來也不會在那時候送）。
+      clientFor: (code, account) => UserClient(baseUrl: Uri.parse(apiBase), userAgent: userAgent)
+        ..token = sameAccount(account, session?.email) ? session?.token : null
+        ..link = code,
+      currentAccount: () => session?.email,
+      secrets: const _SecureSecrets(_storage),
+      schedule: () => schedule,
+      regainAccess: Platform.isMacOS ? _regainMacAccess : null,
+    );
+    queue.changes.listen(_onTransfers);
     try {
       downloadDir = await _storage.read(key: _downloadKey);
     } on Object {
@@ -268,9 +280,14 @@ class AppState extends ChangeNotifier {
       queue.resumeAfterLogin();
       final reauth = _reauth;
       if (reauth != null && !reauth.isCompleted) {
-        reauth.complete();
-        notifyListeners();
-        return null;
+        final before = _reauthAccount;
+        if (before == null || sameAccount(before, s.email)) {
+          reauth.complete();
+          notifyListeners();
+          return null;
+        }
+        // 換成了別的帳號：等著重送的請求是替原本的帳號送的，不能用新帳號送出；整個重新讀一次。
+        _abandonReauth(accountChanged: true);
       }
       await boot();
       return null;
@@ -316,6 +333,7 @@ class AppState extends ChangeNotifier {
     me = null;
     linkCode = null;
     link = null;
+    queue.accountChanged();
     _lock();
     notifyListeners();
   }
@@ -338,6 +356,7 @@ class AppState extends ChangeNotifier {
     if (existing != null) return existing.future;
     final waiting = Completer<void>();
     _reauth = waiting;
+    _reauthAccount = session?.email;
     await _forgetSession();
     _lock(forLink: linkCode != null, message: '登入已失效，請重新登入。');
     notifyListeners();
@@ -350,11 +369,14 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _abandonReauth() {
+  void _abandonReauth({bool accountChanged = false}) {
     final waiting = _reauth;
     _reauth = null;
+    _reauthAccount = null;
     if (waiting != null && !waiting.isCompleted) {
-      waiting.completeError(ArthurDriveException(401, 'unauthorized', '登入已失效'));
+      waiting.completeError(accountChanged
+          ? ArthurDriveException(401, 'account_changed', '已經換成另一個帳號登入，剛才的動作沒有送出')
+          : ArthurDriveException(401, 'unauthorized', '登入已失效'));
     }
   }
 
@@ -411,4 +433,20 @@ class AppState extends ChangeNotifier {
     _routes.close();
     super.dispose();
   }
+}
+
+/// 傳輸佇列的連結隨機碼存在系統的安全儲存區（Android Keystore、Windows DPAPI、Mac 鑰匙圈），
+/// 不放進 transfers.json。
+class _SecureSecrets implements SecretStore {
+  const _SecureSecrets(this.storage);
+  final FlutterSecureStorage storage;
+
+  @override
+  Future<String?> read(String key) => storage.read(key: key);
+
+  @override
+  Future<void> write(String key, String value) => storage.write(key: key, value: value);
+
+  @override
+  Future<void> delete(String key) => storage.delete(key: key);
 }

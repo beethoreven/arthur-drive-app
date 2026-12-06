@@ -149,7 +149,10 @@ class EntryMenu {
 
   Future<void> download(Entry entry) async {
     final state = AppScope.of(context, listen: false);
+    final identity = state.identity;
     final folder = await downloadFolder(chosen: state.downloadDir);
+    // 選資料夾的期間換了帳號或打開了別的連結：這個項目是原本身分看到的，不排。
+    if (state.identity != identity) return;
     // 佇列裡還沒下載完的也算占用：連按兩次同一個檔案會存成「a.txt」與「a (2).txt」，不會互相覆蓋。
     final target = uniquePath(folder, entry.name, taken: [
       for (final job in state.queue.jobs)
@@ -161,6 +164,7 @@ class EntryMenu {
       remotePath: entry.path,
       localPath: target,
       link: state.linkCode,
+      account: state.transferAccount,
     );
     if (context.mounted) showSnack(context, '已加入下載：${entry.name}');
   }
@@ -537,6 +541,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
   /// 中途登入失效（叫出了登入畫面）就停下來，剩下的不刪：登入畫面會蓋掉這一頁與進度。
   Future<void> _deleteSelected() async {
     final state = AppScope.of(context, listen: false);
+    // 確認框開著的期間或刪到一半換了帳號、打開了別的連結：這些項目是原本的身分看到的，不能用新的身分刪。
+    final identity = state.identity;
     final targets = _visible.where((e) => _selected.contains(e.path)).toList();
     if (targets.isEmpty) return;
     final folders = targets.where((e) => e.isDir).length;
@@ -551,6 +557,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       destructive: true,
     );
     if (!ok || !mounted) return;
+    if (state.identity != identity) return;
     final epoch = state.lockCount;
     final progress = ValueNotifier<int>(0);
     final failures = <(Entry, Object)>[];
@@ -577,9 +584,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
       ),
     );
     var notTried = 0;
+    var stoppedForIdentity = false;
     for (var i = 0; i < targets.length; i++) {
       // 登入失效過：這一項送出時還在等重新登入的不算，之後的都不刪。
-      if (state.lockCount != epoch) {
+      if (state.lockCount != epoch || state.identity != identity) {
+        stoppedForIdentity = state.lockCount == epoch;
         notTried = targets.length - i;
         break;
       }
@@ -591,6 +600,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         if (e is OfflineException) state.reportOffline(e);
         failures.add((entry, e));
         if (e is ArthurDriveException && e.status == 401) {
+          stoppedForIdentity = e.code == 'account_changed';
           notTried = targets.length - i - 1;
           break;
         }
@@ -608,7 +618,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
         [
           '已刪除 $deleted 個',
           if (failures.isNotEmpty) '${failures.length} 個沒刪成',
-          if (notTried > 0) '$notTried 個沒刪：登入已失效，重新登入後再刪一次',
+          if (notTried > 0)
+            stoppedForIdentity
+                ?'$notTried 個沒刪：換了帳號或打開了別的連結'
+                : '$notTried 個沒刪：登入已失效，重新登入後再刪一次',
         ].join('・'),
         error: failures.isNotEmpty || notTried > 0,
       );

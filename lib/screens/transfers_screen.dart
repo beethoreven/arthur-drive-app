@@ -96,6 +96,7 @@ class _JobTile extends StatelessWidget {
       JobState.running => job.message ?? (job.total > 0 ? '${formatBytes(job.done)} / ${formatBytes(job.total)}' : '傳輸中…'),
       JobState.offline => '阿舍雲不在線上，${job.nextTry == null ? '等一下' : formatTime(job.nextTry!.toLocal())}再試',
       JobState.needsLogin => '登入已失效，重新登入後繼續',
+      JobState.waitingForAccount => job.message ?? '等原本的帳號登入後繼續',
       JobState.failed => job.message ?? '失敗',
       JobState.done => upload ? (job.result == 'unchanged' ? '完成（內容一樣，沒有變動）' : '完成') : '已下載',
       JobState.cancelled => job.message ?? '已取消',
@@ -173,7 +174,8 @@ class UploadProgressStrip extends StatelessWidget {
         }
         final batchIds = uploadsState.stripBatch;
         final uploads = (snapshot.data ?? const <TransferJob>[]).where((j) => j.kind == JobKind.upload).toList();
-        final active = uploads.where((j) => !j.state.finished).toList();
+        // 等別的帳號登入的不算進這一批：現在登入的人看不到它們會動，進度條不要一直掛著。
+        final active = uploads.where((j) => !j.state.finished && j.state != JobState.waitingForAccount).toList();
         if (active.isEmpty) {
           batchIds.clear();
           return const SizedBox.shrink();

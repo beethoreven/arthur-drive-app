@@ -47,12 +47,26 @@ class Uploads extends ChangeNotifier {
       showRootSnack('上一批還在檢查同名的檔案，等它好了再加。', error: true);
       return;
     }
+    // 開始時就記下身分：檢查與詢問要花一段時間，中途換了帳號或打開了別的連結，
+    // 剩下的不能排成新的身分（也不能用新身分的連結）。
     final client = state.client;
+    final identity = state.identity;
+    final link = state.linkCode;
+    final account = state.transferAccount;
+    bool identityChanged() => state.identity != identity;
+    void reportIdentityChanged(int queued) => showRootSnack(
+          '中途登入失效、換了帳號或打開了別的連結，這一批沒有排完${queued > 0 ? '（已排 $queued 個，照傳）' : ''}：要上傳請重新加入。',
+          error: true,
+        );
     checking = UploadCheckProgress(0, batch.files.length);
     notifyListeners();
     try {
       var foldersMade = 0;
       for (final dir in batch.emptyDirs) {
+        if (identityChanged()) {
+          reportIdentityChanged(0);
+          return;
+        }
         try {
           await client.mkdir(space.id, joinPath(folder, dir));
           foldersMade++;
@@ -68,7 +82,7 @@ class Uploads extends ChangeNotifier {
       final exists = List<bool>.filled(batch.files.length, false);
       var next = 0, done = 0;
       Future<void> worker() async {
-        while (next < batch.files.length) {
+        while (next < batch.files.length && !identityChanged()) {
           final i = next++;
           final item = batch.files[i];
           try {
@@ -87,6 +101,11 @@ class Uploads extends ChangeNotifier {
       }
 
       await Future.wait([for (var w = 0; w < 6; w++) worker()]);
+      // 沒檢查完（中途身分不對，例如登入失效時）也停：沒檢查過的不知道有沒有同名的。
+      if (identityChanged() || done < batch.files.length) {
+        reportIdentityChanged(0);
+        return;
+      }
 
       bool? rememberOverwrite;
       final added = <String>{};
@@ -97,9 +116,10 @@ class Uploads extends ChangeNotifier {
         final item = batch.files[i];
         var overwrite = false;
         String? skip;
+        bool? choice;
         if (exists[i]) {
           asked++;
-          var choice = rememberOverwrite;
+          choice = rememberOverwrite;
           if (choice == null) {
             final answer = await _askOverwrite(item.relativePath, more: clashCount - asked);
             if (answer == null) {
@@ -110,6 +130,13 @@ class Uploads extends ChangeNotifier {
             choice = answer.overwrite;
             if (answer.remember) rememberOverwrite = choice;
           }
+        }
+        if (identityChanged()) {
+          reportIdentityChanged(added.length);
+          if (added.isNotEmpty) onQueued?.call(added);
+          return;
+        }
+        if (choice != null) {
           if (choice) {
             overwrite = true;
           } else {
@@ -122,7 +149,8 @@ class Uploads extends ChangeNotifier {
           spaceName: space.name,
           remotePath: joinPath(folder, item.relativePath),
           localPath: item.localPath,
-          link: state.linkCode,
+          link: link,
+          account: account,
           overwrite: overwrite,
           skipped: skip,
           localAccess: accessFor?.call(item.localPath),
