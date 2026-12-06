@@ -1,0 +1,340 @@
+/// App 的狀態：登入、看得到的空間、經由連結、傳輸佇列、離線。
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:arthur_drive/arthur_drive.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:path_provider/path_provider.dart';
+
+import 'config.dart';
+import 'services/background.dart';
+import 'services/google_login.dart';
+
+enum Phase {
+  /// 剛打開，正在連線。
+  starting,
+
+  /// 要登入（沒登入過、登入失效，或不公開的連結）。
+  locked,
+
+  /// 可以用了。
+  ready,
+
+  /// 連不上阿舍雲（還沒進到畫面時）。
+  offline,
+
+  /// 其他問題（連結失效、沒有權限、公開入口關閉）：[AppState.problem] 寫原因。
+  problem,
+}
+
+class AppState extends ChangeNotifier {
+  AppState();
+
+  static const _storage = FlutterSecureStorage(
+    // Mac 沒有正式簽章時，新式的鑰匙圈（data protection keychain）要 keychain-sharing 權限才能用，
+    // 會失敗（-34018）：改用舊式的鑰匙圈。
+    mOptions: MacOsOptions(usesDataProtectionKeychain: false),
+  );
+  static const _sessionKey = 'arthur_drive_session';
+  static const _downloadKey = 'arthur_drive_download_folder';
+
+  late final UserClient client = UserClient(baseUrl: Uri.parse(apiBase), userAgent: userAgent);
+  late TransferQueue queue;
+  ServiceInfo? info;
+  Session? session;
+  Me? me;
+
+  /// 經由連結時（null＝一般登入）。
+  String? linkCode;
+  LinkInfo? link;
+  Phase phase = Phase.starting;
+  String? problem;
+
+  /// locked 時是不是因為不公開的連結。
+  bool lockedForLink = false;
+  String? lockedMessage;
+  Schedule? schedule;
+
+  /// 打開時要去的位置（App Links 或分享的網址）。
+  DriveRoute? pendingRoute;
+
+  /// 桌面版下載到哪個資料夾（null＝系統的「下載」）；Android 固定是「下載／阿舍雲」。
+  String? downloadDir;
+
+  /// 最近一次連線的錯誤（畫面頂端的「不在線上」）。
+  OfflineException? offline;
+  DateTime? nextRetry;
+
+  List<Space> get spaces => link != null ? [link!.space] : (me?.spaces ?? const []);
+  bool get isOwner => me?.isOwner ?? false;
+  String? get email => link?.email ?? session?.email ?? me?.email;
+
+  Completer<void>? _reauth;
+  final _routes = StreamController<DriveRoute>.broadcast();
+
+  /// 進到 ready 之後要打開的位置（畫面聽這個）。
+  Stream<DriveRoute> get routes => _routes.stream;
+
+  Future<void> init() async {
+    final support = await getApplicationSupportDirectory();
+    queue = TransferQueue(
+      store: File('${support.path}${Platform.pathSeparator}transfers.json'),
+      clientFor: (code) => UserClient(baseUrl: Uri.parse(apiBase), userAgent: userAgent)
+        ..token = session?.token
+        ..link = code,
+      schedule: () => schedule,
+    );
+    queue.changes.listen(_onTransfers);
+    client.reauthenticate = _reauthenticate;
+    try {
+      final saved = await _storage.read(key: _sessionKey);
+      if (saved != null) session = Session.fromJson(jsonDecode(saved) as Map);
+    } on Object {
+      session = null;
+    }
+    try {
+      downloadDir = await _storage.read(key: _downloadKey);
+    } on Object {
+      downloadDir = null;
+    }
+    await queue.start();
+    await boot();
+  }
+
+  Future<void> setDownloadDir(String? path) async {
+    downloadDir = path;
+    if (path == null) {
+      await _storage.delete(key: _downloadKey);
+    } else {
+      await _storage.write(key: _downloadKey, value: path);
+    }
+    notifyListeners();
+  }
+
+  /// 照目前的身分（登入或連結）重新連線。
+  Future<void> boot() async {
+    phase = Phase.starting;
+    problem = null;
+    notifyListeners();
+    try {
+      info = await client.ping();
+      offline = null;
+      if (linkCode != null) {
+        await _bootLink();
+      } else {
+        await _bootUser();
+      }
+    } on OfflineException catch (e) {
+      _wentOffline(e);
+      phase = Phase.offline;
+    } on ArthurDriveException catch (e) {
+      _showProblem(e);
+    }
+    notifyListeners();
+    if (phase == Phase.ready && pendingRoute != null) {
+      final route = pendingRoute!;
+      pendingRoute = null;
+      scheduleMicrotask(() => _routes.add(route));
+    }
+  }
+
+  Future<void> _bootUser() async {
+    link = null;
+    client.link = null;
+    client.token = session?.token;
+    if (session == null) {
+      _lock();
+      return;
+    }
+    try {
+      me = await client.me();
+      schedule = me!.schedule;
+      phase = Phase.ready;
+    } on ArthurDriveException catch (e) {
+      if (e.status == 401) {
+        await _forgetSession();
+        _lock(message: '登入已失效，請重新登入。');
+        return;
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _bootLink() async {
+    me = null;
+    client.link = linkCode;
+    // 經由連結時先不帶登入憑證：公開的連結用不到；服務說要登入（不公開的連結）才帶上。
+    client.token = null;
+    try {
+      try {
+        link = await client.linkInfo();
+      } on ArthurDriveException catch (e) {
+        if (e.code != 'login_required' || session == null) rethrow;
+        client.token = session!.token;
+        link = await client.linkInfo();
+      }
+      schedule = link!.schedule;
+      phase = Phase.ready;
+    } on ArthurDriveException catch (e) {
+      if (e.status == 401) {
+        if (e.code != 'login_required') await _forgetSession();
+        client.token = null;
+        link = null;
+        _lock(forLink: true, message: e.code == 'login_required' ? null : '登入已失效，請重新登入。');
+        return;
+      }
+      rethrow;
+    }
+  }
+
+  void _lock({bool forLink = false, String? message}) {
+    phase = Phase.locked;
+    lockedForLink = forLink;
+    lockedMessage = message;
+  }
+
+  void _showProblem(ArthurDriveException e) {
+    phase = Phase.problem;
+    problem = switch (e.code) {
+      'link_invalid' => '這個連結不能用了：連結無效、已停用或已過期。請向分享給你的人要一個新的連結。',
+      _ => e.message,
+    };
+  }
+
+  void _wentOffline(OfflineException e) {
+    offline = e;
+    nextRetry = nextProbe(DateTime.now().toUtc(), schedule?.windows).toLocal();
+  }
+
+  /// 畫面上的請求連不上時呼叫（顯示「不在線上」的橫幅）。
+  void reportOffline(OfflineException e) {
+    _wentOffline(e);
+    notifyListeners();
+  }
+
+  void clearOffline() {
+    if (offline == null) return;
+    offline = null;
+    notifyListeners();
+  }
+
+  // ------------------------------------------------------------ 登入
+
+  /// 用 Google 登入。成功時回 null，失敗時回原因（取消回空字串）。
+  Future<String?> signIn() async {
+    try {
+      info ??= await client.ping();
+      final idToken = await googleIdToken(webClientId: info?.googleClientId);
+      client.link = linkCode;
+      final s = await client.login(idToken);
+      session = s;
+      await _storage.write(key: _sessionKey, value: jsonEncode(s.toJson()));
+      queue.resumeAfterLogin();
+      final reauth = _reauth;
+      if (reauth != null && !reauth.isCompleted) {
+        reauth.complete();
+        notifyListeners();
+        return null;
+      }
+      await boot();
+      return null;
+    } on LoginCancelled {
+      return '';
+    } on LoginProblem catch (e) {
+      return e.message;
+    } on ArthurDriveException catch (e) {
+      return e.message;
+    } on OfflineException catch (e) {
+      return '阿舍雲現在不在線上（${e.message}），稍後再試。';
+    }
+  }
+
+  Future<void> signOut() async {
+    await client.logout();
+    await googleSignOut();
+    await _forgetSession();
+    me = null;
+    linkCode = null;
+    link = null;
+    _lock();
+    notifyListeners();
+  }
+
+  Future<void> _forgetSession() async {
+    session = null;
+    client.token = null;
+    try {
+      await _storage.delete(key: _sessionKey);
+    } on Object {
+      // 沒關係
+    }
+  }
+
+  /// 請求被回 401（登入失效）：叫出登入畫面，登入後再送一次。
+  Future<void> _reauthenticate() async {
+    await _forgetSession();
+    _reauth = Completer<void>();
+    _lock(forLink: linkCode != null, message: '登入已失效，請重新登入。');
+    notifyListeners();
+    await _reauth!.future;
+    _reauth = null;
+    phase = Phase.ready;
+    notifyListeners();
+  }
+
+  // ------------------------------------------------------------ 網址（App Links、分享的網址）
+
+  /// 打開阿舍雲的網址：經由連結、某一筆分享、或擁有者的位置。
+  Future<void> openRoute(DriveRoute route) async {
+    final wasLink = linkCode;
+    if (route.isLink) {
+      linkCode = route.link;
+    } else if (route.space != null) {
+      linkCode = null;
+    }
+    if (linkCode != wasLink || phase != Phase.ready) {
+      pendingRoute = route;
+      await boot();
+      return;
+    }
+    _routes.add(route);
+  }
+
+  /// 擁有者打開分享的網址（#space=s12）：換成那筆分享在雲端硬碟裡的位置。
+  Future<DriveRoute?> resolveForOwner(DriveRoute route) async {
+    final shareId = route.shareId;
+    if (!isOwner || shareId == null) return null;
+    final location = await client.shareLocation(shareId);
+    return DriveRoute(space: location.space, path: [location.path, route.path].where((p) => p.isNotEmpty).join('/'));
+  }
+
+  /// 離開連結，回到自己的帳號。
+  Future<void> leaveLink() async {
+    linkCode = null;
+    link = null;
+    await boot();
+  }
+
+  // ------------------------------------------------------------ 傳輸
+
+  void _onTransfers(List<TransferJob> jobs) {
+    final active = jobs.any((j) => j.state == JobState.running || j.state == JobState.queued);
+    Background.instance.setActive(active, count: jobs.where((j) => !j.state.finished).length);
+    if (queue.waitingForLogin && phase == Phase.ready && session == null) {
+      _lock(forLink: linkCode != null, message: '登入已失效，請重新登入後繼續傳輸。');
+      notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    unawaited(queue.stop());
+    client.close();
+    _routes.close();
+    super.dispose();
+  }
+}
