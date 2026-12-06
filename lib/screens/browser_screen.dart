@@ -1230,9 +1230,14 @@ class _FolderInfoDialog extends StatelessWidget {
             return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
               row('名稱', entry.name),
               row('位置', location),
-              row('大小', pending ? '計算中…' : (failed ? '—' : formatBytes(data!.size))),
-              row('內含', pending ? '計算中…' : (failed ? '—' : '${data!.folders} 個資料夾、${data.files} 個檔案')),
+              row('大小', pending ? '計算中…' : (failed ? '—' : '${data!.truncated ? '至少 ' : ''}${formatBytes(data.size)}')),
+              row('內含', pending ? '計算中…' : (failed ? '—' : '${data!.truncated ? '至少 ' : ''}${data.folders} 個資料夾、${data.files} 個檔案')),
               row('修改時間', entry.mtime == null ? '—' : formatDate(entry.mtime)),
+              if (data != null && data.truncated)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text('東西太多，沒有算完；實際的比這裡多。', style: label),
+                ),
               if (failed)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
