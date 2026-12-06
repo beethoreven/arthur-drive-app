@@ -7,6 +7,12 @@
 #   DESKTOP_CLIENT_ID, DESKTOP_CLIENT_SECRET  Google OAuth「電腦版應用程式」用戶端（必填）
 #   FLUTTER                                   要用的 flutter 指令（預設 fvm flutter，版本照 .fvmrc）
 #   SKIP_LAUNCH_CHECK=1                       不做封裝前的啟動檢查（沒有登入畫面的環境才用）
+#   SIGN_IDENTITY                             簽章用的憑證（雜湊或名稱）；沒設就用鑰匙圈裡第一張「Apple Development」
+#
+# 簽章：Flutter 建出來的是臨時簽章（ad-hoc），每次重建 App 的身分都不同，鑰匙圈會把新版當成
+# 另一個 App，每次更新後都跳出「要使用鑰匙圈裡的機密資訊」。改用固定的憑證重簽，身分就固定了
+# （第一次換簽章時還會問一次，按「永遠允許」之後就不再問）。找不到憑證時維持臨時簽章並提醒。
+# 這不是 Developer ID：別的 Mac 第一次打開一樣要照安裝說明按「仍要打開」。
 #
 # 從哪裡執行都可以：packaging/macos/build_dmg.sh
 #
@@ -47,6 +53,18 @@ rm -rf "$STAGING"
 mkdir -p "$STAGING" "$DIST"
 # ditto 會保留簽章、權限與延伸屬性，改名不影響簽章（簽章不含 .app 資料夾的名稱）。
 ditto "$BUILT_APP" "$STAGING/$APP_NAME.app"
+
+IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/"Apple Development:/{print $2; exit}')}"
+if [ -n "$IDENTITY" ]; then
+  echo "==> 用固定憑證重簽"
+  # 先簽裡面的框架與函式庫（不帶 entitlements），最後簽 App 本身（帶沙盒等 entitlements）。
+  find "$STAGING/$APP_NAME.app/Contents/Frameworks" -depth \( -name '*.framework' -o -name '*.dylib' \) -print0 \
+    | xargs -0 -I{} codesign --force --sign "$IDENTITY" --options runtime --timestamp=none {}
+  codesign --force --sign "$IDENTITY" --options runtime --timestamp=none \
+    --entitlements "$APP_ROOT/macos/Runner/Release.entitlements" "$STAGING/$APP_NAME.app"
+else
+  echo "警告：找不到「Apple Development」憑證，維持臨時簽章；每次更新後鑰匙圈都會再問一次。"
+fi
 codesign --verify --deep --strict "$STAGING/$APP_NAME.app"
 # 封裝前的檢查：選單列的名稱是中文、執行檔在而且能執行（舊產物上面已經先刪掉了）。
 PLIST="$STAGING/$APP_NAME.app/Contents/Info.plist"
