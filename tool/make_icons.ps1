@@ -1,4 +1,4 @@
-﻿# 產生 App 的圖示：深藍色圓角方塊上，用金色線條畫的戴墨鏡的阿舍（跟阿舍雲管理的圖示同一張線稿）。
+﻿# 產生 App 的圖示：金色圓角方塊上，用深藍色線條畫的戴墨鏡的阿舍（跟阿舍雲管理的圖示同一張線稿、兩個顏色對調）。
 #
 # 用法（Windows PowerShell 5.1 或 PowerShell 7），在 arthur-drive-app 裡：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tool\make_icons.ps1
@@ -14,7 +14,6 @@ Add-Type -AssemblyName System.Drawing
 $sizes = @(16, 20, 24, 32, 40, 48, 64, 128, 256)
 
 $gold = [System.Drawing.Color]::FromArgb(181, 160, 0)
-$navyTop = [System.Drawing.Color]::FromArgb(38, 54, 90)
 $navyBottom = [System.Drawing.Color]::FromArgb(20, 29, 50)
 
 # 線稿：每一筆是 x,y 交錯的座標。
@@ -99,10 +98,9 @@ function New-IconBitmap([int]$size, [bool]$mac = $false) {
         else {
             $square = New-RoundedRectangle $margin $margin $inner $inner ([Math]::Max(2.0, $inner * 0.2))
         }
-        $navy = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-            (New-Object System.Drawing.PointF(0, $margin)), (New-Object System.Drawing.PointF(0, ($size - $margin))),
-            $navyTop, $navyBottom)
-        $graphics.FillPath($navy, $square)
+        # 跟阿舍雲管理同一張圖、兩個顏色對調：金色的方塊、深藍的筆畫。
+        $background = New-Object System.Drawing.SolidBrush($gold)
+        $graphics.FillPath($background, $square)
         # 肩膀超出方塊的部分剪掉。
         $graphics.SetClip($square)
 
@@ -110,7 +108,7 @@ function New-IconBitmap([int]$size, [bool]$mac = $false) {
         $graphics.TranslateTransform($margin, $margin)
         $graphics.ScaleTransform($scale, $scale)
         $graphics.TranslateTransform(-$art.X, -$art.Y)
-        $pen = New-Object System.Drawing.Pen($gold, ($spec.Width / $scale))
+        $pen = New-Object System.Drawing.Pen($navyBottom, ($spec.Width / $scale))
         $pen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
         $pen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
         $pen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
@@ -119,7 +117,7 @@ function New-IconBitmap([int]$size, [bool]$mac = $false) {
         }
 
         $pen.Dispose()
-        $navy.Dispose()
+        $background.Dispose()
         $square.Dispose()
     }
     finally {
