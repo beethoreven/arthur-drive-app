@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../config.dart';
 import '../services/files.dart';
 import '../widgets/common.dart';
+import '../widgets/search.dart';
 import 'account_screen.dart';
 import 'preview_screen.dart';
 import 'transfers_screen.dart';
@@ -65,11 +66,27 @@ class _BrowserScreenState extends State<BrowserScreen> {
   // 批次選取（目前只用來刪除）：選了的項目的路徑；Shift＋點從 _anchor 連選到點的那一項。
   final _selected = <String>{};
   String? _anchor;
+  // 搜尋：打字只過濾這一層（_filter），按 Enter 往下層找（_searchQuery 不是 null＝結果取代清單）。
+  final _searchText = TextEditingController();
+  final _searchFocus = FocusNode();
+  String _filter = '';
+  bool _searchOpen = false; // 手機：工具列的放大鏡打開搜尋框
+  String? _searchQuery;
+  SearchResults? _searchResults;
+  Object? _searchError;
+  int _searchGeneration = 0;
 
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _searchText.dispose();
+    _searchFocus.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -117,6 +134,104 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   bool get _selecting => _selected.isNotEmpty;
 
+  bool get _searching => _searchQuery != null;
+
+  /// 畫面上看得到的（照搜尋框裡的字過濾這一層）。
+  List<Entry> get _visible => _filter.isEmpty ? _sorted : _sorted.where((e) => nameMatches(e.name, _filter)).toList();
+
+  bool get _showSearchField =>
+      (_listing?.isDir ?? false) && (isDesktop || _searchOpen || _searching || _filter.isNotEmpty);
+
+  // ------------------------------------------------------------ 搜尋
+
+  Future<void> _runSearch(String text) async {
+    final query = text.trim();
+    if (query.isEmpty) return;
+    final state = AppScope.of(context, listen: false);
+    final generation = ++_searchGeneration;
+    setState(() {
+      _selected.clear();
+      _anchor = null;
+      _searchQuery = query;
+      _searchResults = null;
+      _searchError = null;
+    });
+    try {
+      final results = await state.client.search(widget.space.id, widget.path, query);
+      state.clearOffline();
+      if (!mounted || generation != _searchGeneration) return;
+      setState(() => _searchResults = results);
+    } on Object catch (e) {
+      if (e is OfflineException) state.reportOffline(e);
+      if (!mounted || generation != _searchGeneration) return;
+      setState(() => _searchError = e);
+    }
+  }
+
+  /// 清除搜尋：回到這一層的清單（搜尋框也清空）。
+  void _endSearch() {
+    _searchGeneration++;
+    _searchText.clear();
+    setState(() {
+      _filter = '';
+      _searchQuery = null;
+      _searchResults = null;
+      _searchError = null;
+      if (!isDesktop) _searchOpen = false;
+    });
+  }
+
+  SearchHit _hitFor(Entry entry) => SearchHit(widget.space, entry, locationOf(entry.path, base: widget.path));
+
+  /// 換資料夾就結束搜尋。
+  void _openFolder(String path) {
+    if (_searching) _endSearch();
+    if (path == widget.path) return;
+    Navigator.push(context, MaterialPageRoute<void>(builder: (_) => BrowserScreen(space: widget.space, path: path)));
+  }
+
+  void _openHit(SearchHit hit) {
+    final entry = hit.entry;
+    if (entry.isDir) return _openFolder(entry.path);
+    if (entry.preview != null && entry.preview != PreviewKind.video) {
+      Navigator.push(context, MaterialPageRoute<void>(builder: (_) => PreviewScreen(space: widget.space, entry: entry)));
+    } else {
+      _showHitActions(hit);
+    }
+  }
+
+  void _showHitActions(SearchHit hit, {RenderBox? button}) {
+    final entry = hit.entry;
+    final acts = [
+      if (entry.isDir) _Act(Icons.folder_open, '打開', () => _openHit(hit)),
+      if (!entry.isDir && entry.preview != null && entry.preview != PreviewKind.video)
+        _Act(Icons.visibility_outlined, '預覽', () => _openHit(hit)),
+      if (!entry.isDir) _Act(Icons.download_outlined, '下載', () => _download(entry)),
+      _Act(Icons.drive_folder_upload_outlined, '打開所在資料夾', () => _openFolder(parentPath(entry.path))),
+      if (entry.isDir) _Act(Icons.info_outline, '資料夾資訊', () => _folderInfo(entry)),
+    ];
+    if (isDesktop) {
+      _popupMenu(acts, button == null ? _centerRect() : _rectOf(button));
+    } else {
+      _bottomSheet(acts, title: entry.name, subtitle: hit.location);
+    }
+  }
+
+  Widget _searchView() {
+    final results = _searchResults;
+    return SearchResultsView(
+      title: '在「$_title」裡找「$_searchQuery」${results == null ? '' : '：${results.entries.length} 筆'}',
+      hits: [for (final entry in results?.entries ?? const <Entry>[]) _hitFor(entry)],
+      truncated: results?.truncated ?? false,
+      loading: results == null && _searchError == null,
+      error: _searchError,
+      onRetry: () => _runSearch(_searchQuery ?? ''),
+      onClear: _endSearch,
+      onOpen: _openHit,
+      onMore: (hit, button) => _showHitActions(hit, button: button),
+    );
+  }
+
   List<Entry> get _sorted {
     final entries = List<Entry>.of(_listing?.entries ?? const []);
     int byField(Entry a, Entry b) => switch (_sort) {
@@ -154,7 +269,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         _anchor = null;
       });
 
-  void _selectAll() => setState(() => _selected.addAll(_sorted.map((e) => e.path)));
+  void _selectAll() => setState(() => _selected.addAll(_visible.map((e) => e.path)));
 
   /// Shift＋點：從上一次點的那一項連選到這一項（照畫面上的順序）。
   void _selectRange(Entry entry, List<Entry> order) {
@@ -646,7 +761,17 @@ class _BrowserScreenState extends State<BrowserScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
                 child: Column(children: [
                   if (_listing?.quota != null) ...[_QuotaBar(quota: _listing!.quota!), const SizedBox(height: 12)],
-                  Expanded(child: _content()),
+                  if (_showSearchField) ...[
+                    SearchField(
+                      controller: _searchText,
+                      focusNode: _searchFocus,
+                      onChanged: (value) => setState(() => _filter = value),
+                      onSubmitted: _runSearch,
+                      onClear: _endSearch,
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  Expanded(child: _searching ? _searchView() : _content()),
                 ]),
               ),
             ),
@@ -695,6 +820,16 @@ class _BrowserScreenState extends State<BrowserScreen> {
             ],
           ),
           actions: [
+            if (!isDesktop && (_listing?.isDir ?? false))
+              IconButton(
+                tooltip: '搜尋',
+                icon: const Icon(Icons.search),
+                onPressed: () {
+                  if (_searchOpen || _searching || _filter.isNotEmpty) return _endSearch();
+                  setState(() => _searchOpen = true);
+                  _searchFocus.requestFocus();
+                },
+              ),
             PopupMenuButton<SortBy>(
               tooltip: '排序',
               icon: const Icon(Icons.sort),
@@ -738,7 +873,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
       child: CallbackShortcuts(
         bindings: {
           const SingleActivator(LogicalKeyboardKey.escape): () {
-            if (_selecting) _clearSelection();
+            if (_selecting) {
+              _clearSelection();
+            } else if (_searching || _filter.isNotEmpty) {
+              _endSearch();
+            }
           },
         },
         child: Focus(
@@ -787,9 +926,15 @@ class _BrowserScreenState extends State<BrowserScreen> {
         ]),
       ]);
     }
-    final entries = _sorted;
+    final entries = _visible;
     return LayoutBuilder(builder: (context, constraints) {
       final wide = constraints.maxWidth > _narrowWidth;
+      if (entries.isEmpty && _filter.isNotEmpty) {
+        return ListView(children: [
+          const SizedBox(height: 120),
+          Center(child: Text('這一層沒有名稱含有「${_filter.trim()}」的項目；按 Enter 連下層一起找', textAlign: TextAlign.center)),
+        ]);
+      }
       if (entries.isEmpty) {
         return RefreshIndicator(
           onRefresh: _load,
