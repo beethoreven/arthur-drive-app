@@ -55,3 +55,7 @@ app.*.map.json
 
 # FVM
 .fvm/
+
+# 打包好的安裝檔
+/*.dmg
+/*.apk
