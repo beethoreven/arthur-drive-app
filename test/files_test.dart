@@ -70,6 +70,26 @@ void main() {
     });
   });
 
+  group('批次下載的資料夾名稱', () {
+    test('本機已經有同名的資料夾或檔案，或這一批已經要用那個名稱：加上 (2)', () {
+      Directory('${dir.path}$sep相簿').createSync();
+      File('${dir.path}$sep文件').writeAsStringSync('x');
+      expect(uniqueFolderPath(dir.path, '相簿'), '${dir.path}$sep相簿 (2)');
+      expect(uniqueFolderPath(dir.path, '文件'), '${dir.path}$sep文件 (2)');
+      expect(uniqueFolderPath(dir.path, '新的'), '${dir.path}$sep新的');
+      expect(uniqueFolderPath(dir.path, '新的', taken: ['${dir.path}$sep新的${sep}a.jpg']), '${dir.path}$sep新的 (2)',
+          reason: '佇列裡有檔案要存進那個資料夾');
+      expect(uniqueFolderPath(dir.path, '新的', taken: ['${dir.path}$sep新的資料${sep}a.jpg']), '${dir.path}$sep新的',
+          reason: '名稱開頭一樣的別的資料夾不算');
+    });
+  });
+
+  test('上傳一批時檔案屬於哪個選到的資料夾：直接選的檔案沒有', () {
+    expect(topFolderOf('相簿/2026/1.jpg'), '相簿');
+    expect(topFolderOf('相簿/1.jpg'), '相簿');
+    expect(topFolderOf('1.jpg'), isNull);
+  });
+
   test('拖進來的資料夾裡的檔案用那個資料夾的存取資料', () {
     final root = '${dir.path}$sep相簿';
     final access = {root: 'B1', '${dir.path}$sep單一.txt': 'B2'};

@@ -41,6 +41,13 @@ class UploadBatch {
   bool get isEmpty => files.isEmpty && emptyDirs.isEmpty;
 }
 
+/// 上傳一批時，這個檔案屬於選到（或拖進來）的哪個資料夾：「相簿/2026/1.jpg」是「相簿」；
+/// 直接選的檔案（沒有 /）是 null。同一個資料夾的檔案共用一個批次，活動紀錄只記那個資料夾一筆。
+String? topFolderOf(String relativePath) {
+  final i = relativePath.indexOf('/');
+  return i <= 0 ? null : relativePath.substring(0, i);
+}
+
 /// 選一個資料夾，連同裡面所有的檔案一起上傳（保留資料夾結構）。只有桌面版（Android 讀不到選到的資料夾的路徑）。
 Future<UploadBatch> pickFolder() async {
   final uri = await FilePicker.pickDirectory(dialogTitle: '選擇要上傳的資料夾');
@@ -150,9 +157,9 @@ Future<String> downloadFolder({String? chosen}) async {
   return (downloads ?? await getApplicationDocumentsDirectory()).path;
 }
 
-/// 桌面：讓使用者選下載的資料夾。
-Future<String?> chooseDownloadFolder() async {
-  final uri = await FilePicker.pickDirectory(dialogTitle: '下載到哪個資料夾');
+/// 桌面：讓使用者選下載的資料夾（從 initial 開始）。
+Future<String?> chooseDownloadFolder({String? title, String? initial}) async {
+  final uri = await FilePicker.pickDirectory(dialogTitle: title ?? '下載到哪個資料夾', initialDirectory: initial);
   return uri != null && uri.scheme == 'file' ? uri.toFilePath() : null;
 }
 
@@ -171,6 +178,28 @@ String uniquePath(String folder, String name, {Iterable<String> taken = const []
   var n = 2;
   while (busy.contains(key(candidate)) || File(candidate).existsSync() || File('$candidate.part').existsSync()) {
     candidate = '$folder$sep$stem ($n)$ext';
+    n++;
+  }
+  return candidate;
+}
+
+/// 批次下載選到的資料夾：本機同一層已經有同名的檔案或資料夾（或 taken 裡有檔案要存進那裡）就加上「 (2)」「 (3)」。
+/// 跟 [uniquePath] 一樣是同步的。
+String uniqueFolderPath(String folder, String name, {Iterable<String> taken = const []}) {
+  String key(String path) => Platform.isLinux ? path : path.toLowerCase();
+  final sep = Platform.pathSeparator;
+  final busy = [for (final path in taken) key(path)];
+  bool used(String candidate) {
+    final k = key(candidate);
+    return Directory(candidate).existsSync() ||
+        File(candidate).existsSync() ||
+        busy.any((path) => path == k || path.startsWith('$k$sep'));
+  }
+
+  var candidate = '$folder$sep$name';
+  var n = 2;
+  while (used(candidate)) {
+    candidate = '$folder$sep$name ($n)';
     n++;
   }
   return candidate;

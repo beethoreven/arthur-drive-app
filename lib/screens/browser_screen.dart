@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../config.dart';
 import '../services/files.dart';
+import '../services/thumbnails.dart';
 import '../widgets/common.dart';
 import '../widgets/search.dart';
 import 'account_screen.dart';
@@ -268,7 +269,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
   // 手機的底部選單開著時把「新增」收起來，不讓選單蓋住它。
   bool _sheetOpen = false;
   final _addKey = GlobalKey();
-  // 批次選取（目前只用來刪除）：選了的項目的路徑；Shift＋點從 _anchor 連選到點的那一項。
+  // 批次選取（下載；能寫入的人另外可以刪除）：選了的項目的路徑；Shift＋點從 _anchor 連選到點的那一項。
   final _selected = <String>{};
   String? _anchor;
   // 搜尋：打字只過濾這一層（_filter），按 Enter 往下層找（_searchQuery 不是 null＝結果取代清單）。
@@ -334,8 +335,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   bool get _canUpload => _role.canWrite && (_listing?.isDir ?? !widget.space.isFile);
 
-  /// 只有能寫入的人（擁有者、編輯）能批次選取；只能檢視的人不顯示勾選框。
-  bool get _canSelect => _role.canWrite && (_listing?.isDir ?? false);
+  /// 看得到清單的人都能批次選取（下載）；刪除只給能寫入的人（擁有者、編輯）。
+  bool get _canSelect => _listing?.isDir ?? false;
 
   bool get _selecting => _selected.isNotEmpty;
 
@@ -655,6 +656,133 @@ class _BrowserScreenState extends State<BrowserScreen> {
     }
   }
 
+  /// 下載選了的項目：選到的資料夾連裡面的東西一起下載、保留結構。同名的規則只用在最上層
+  /// （本機已經有「相簿」就存成「相簿 (2)」），資料夾裡面的照原本的名稱。一批共用一個批次，活動紀錄記一筆。
+  ///
+  /// 存到哪裡：Windows 先問（從現在的下載資料夾開始）；Android 是「下載／阿舍雲」；Mac 是「下載項目」
+  /// （沙盒裡自己選的資料夾，App 重開後就沒有權限寫，排著還沒下載的會失敗）。
+  Future<void> _downloadSelected() async {
+    final state = AppScope.of(context, listen: false);
+    final identity = state.identity;
+    final epoch = state.lockCount;
+    final targets = _visible.where((e) => _selected.contains(e.path)).toList();
+    if (targets.isEmpty) return;
+    final String folder;
+    if (Platform.isWindows || Platform.isLinux) {
+      final current = await downloadFolder(chosen: state.downloadDir);
+      final picked = await chooseDownloadFolder(title: '下載 ${targets.length} 個項目到哪個資料夾', initial: current);
+      if (picked == null) return;
+      folder = picked;
+    } else {
+      folder = await downloadFolder(chosen: state.downloadDir);
+    }
+    if (!mounted || state.identity != identity) return;
+
+    // 選到的資料夾一層一層問清單，找出裡面所有的檔案（顯示找到幾個，可以取消）。
+    final found = ValueNotifier<int>(0);
+    var cancelled = false;
+    BuildContext? dialogContext;
+    final dialog = showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          title: Builder(builder: (context) {
+            dialogContext = context;
+            return const Text('正在整理要下載的檔案');
+          }),
+          content: ValueListenableBuilder<int>(
+            valueListenable: found,
+            builder: (_, n, _) => Text('已找到 $n 個檔案'),
+          ),
+          actions: [TextButton(onPressed: () => cancelled = true, child: const Text('取消'))],
+        ),
+      ),
+    );
+    final sep = Platform.pathSeparator;
+    final taken = [
+      for (final job in state.queue.jobs)
+        if (job.kind == JobKind.download && !job.state.finished) job.localPath,
+    ];
+    final files = <(String, String)>[]; // （雲端的路徑, 本機的位置）
+    final dirs = <String>[]; // 要建的本機資料夾（含空的）
+    Object? error;
+    bool stop() => cancelled || !mounted || state.identity != identity || state.lockCount != epoch;
+    try {
+      for (final entry in targets) {
+        if (stop()) break;
+        final used = [...taken, for (final f in files) f.$2, ...dirs];
+        if (!entry.isDir) {
+          files.add((entry.path, uniquePath(folder, entry.name, taken: used)));
+          found.value++;
+          continue;
+        }
+        final top = uniqueFolderPath(folder, entry.name, taken: used);
+        dirs.add(top);
+        final pending = [(entry.path, top)];
+        while (pending.isNotEmpty && !stop()) {
+          final (remote, local) = pending.removeLast();
+          final listing = await state.client.list(widget.space.id, remote);
+          for (final child in listing.entries) {
+            final childLocal = '$local$sep${child.name}';
+            if (child.isDir) {
+              dirs.add(childLocal);
+              pending.add((child.path, childLocal));
+            } else {
+              files.add((child.path, childLocal));
+              found.value++;
+            }
+          }
+        }
+      }
+      state.clearOffline();
+    } on Object catch (e) {
+      if (e is OfflineException) state.reportOffline(e);
+      error = e;
+    }
+    final shown = dialogContext;
+    if (shown != null && shown.mounted) Navigator.of(shown).pop();
+    await dialog;
+    found.dispose();
+    if (stop()) {
+      if (cancelled) {
+        showRootSnack('已取消，沒有下載任何東西');
+      } else if (mounted) {
+        showRootSnack('沒有下載：換了帳號、打開了別的連結或登入已失效', error: true);
+      }
+      return;
+    }
+    if (error != null) {
+      showRootSnack('沒有下載：${describeError(error)}', error: true);
+      return;
+    }
+    try {
+      for (final dir in dirs) {
+        await Directory(dir).create(recursive: true);
+      }
+    } on FileSystemException catch (e) {
+      showRootSnack('沒有下載：建不了本機的資料夾（${e.path ?? e.message}）', error: true);
+      return;
+    }
+    final batch = Batch.create(widget.path);
+    for (final (remote, local) in files) {
+      state.queue.addDownload(
+        space: widget.space.id,
+        spaceName: widget.space.name,
+        remotePath: remote,
+        localPath: local,
+        link: state.linkCode,
+        account: state.transferAccount,
+        batch: batch,
+      );
+    }
+    _clearSelection();
+    showRootSnack(files.isEmpty
+        ? '選到的資料夾都是空的：在「$folder」建好了資料夾'
+        : '已加入下載：${files.length} 個檔案（存到「$folder」）');
+  }
+
   // ------------------------------------------------------------ 動作
 
   void _open(Entry entry) {
@@ -860,6 +988,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
                   _searchFocus.requestFocus();
                 },
               ),
+            // 搜尋結果維持清單（顯示所在位置），不切換大圖示。
+            if (!_searching && (_listing?.isDir ?? false))
+              IconButton(
+                tooltip: state.gridView ? '改成清單' : '改成大圖示',
+                icon: Icon(state.gridView ? Icons.view_list_outlined : Icons.grid_view_outlined),
+                onPressed: () => state.setGridView(!state.gridView),
+              ),
             // 搜尋結果照服務回的順序（淺的先列），不提供排序。
             if (!_searching)
             PopupMenuButton<SortBy>(
@@ -887,11 +1022,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
       title: Text('已選 ${_selected.length} 項'),
       actions: [
         TextButton(onPressed: _selectAll, child: const Text('全選')),
-        TextButton.icon(
-          onPressed: _deleteSelected,
-          icon: Icon(Icons.delete_outline, color: theme.colorScheme.error),
-          label: Text('刪除', style: TextStyle(color: theme.colorScheme.error)),
-        ),
+        TextButton.icon(onPressed: _downloadSelected, icon: const Icon(Icons.download_outlined), label: const Text('下載')),
+        if (_role.canWrite)
+          TextButton.icon(
+            onPressed: _deleteSelected,
+            icon: Icon(Icons.delete_outline, color: theme.colorScheme.error),
+            label: Text('刪除', style: TextStyle(color: theme.colorScheme.error)),
+          ),
         IconButton(tooltip: '取消選取', icon: const Icon(Icons.close), onPressed: _clearSelection),
         const SizedBox(width: 8),
       ],
@@ -988,6 +1125,42 @@ class _BrowserScreenState extends State<BrowserScreen> {
       // 桌面：能選的話一直留一欄給勾選框（滑鼠移上去或選了才出現）；手機：只在選取模式裡出現。
       final checkbox = _canSelect && (isDesktop || _selecting);
       final allSelected = entries.every((e) => _selected.contains(e.path));
+      final state = AppScope.of(context);
+      if (state.gridView) {
+        return RefreshIndicator(
+          onRefresh: _load,
+          child: CustomScrollView(slivers: [
+            SliverGrid.builder(
+              gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: wide ? 180 : 140,
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
+                childAspectRatio: 0.78,
+              ),
+              itemCount: entries.length,
+              itemBuilder: (context, i) {
+                final entry = entries[i];
+                return GestureDetector(
+                  key: ValueKey(entry.path),
+                  onSecondaryTapDown: isDesktop && !_selecting ? (d) => _showActions(entry, at: _pointRect(context, d.globalPosition)) : null,
+                  child: _EntryTile(
+                    entry: entry,
+                    space: widget.space.id,
+                    identity: state.identity,
+                    onTap: () => _rowTap(entry, entries),
+                    onLongPress: isDesktop ? null : () => _toggle(entry),
+                    onMore: _selecting ? null : (button) => _showActions(entry, at: isDesktop ? rectOfBox(context, button) : null),
+                    selected: _selected.contains(entry.path),
+                    showCheck: _selecting || !isDesktop ? _selecting : null,
+                    onCheck: () => _toggle(entry),
+                  ),
+                );
+              },
+            ),
+            const SliverToBoxAdapter(child: SizedBox(height: 96)),
+          ]),
+        );
+      }
       return RefreshIndicator(
         onRefresh: _load,
         child: CustomScrollView(slivers: [
@@ -1215,6 +1388,158 @@ class _EntryRowState extends State<_EntryRow> {
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: row,
+    );
+  }
+}
+
+/// 大圖示的一格：圖片顯示服務縮好的縮圖（畫到這一格時才要，捲走了還沒送出的就不送），其他用圖示；
+/// 下面是名稱。勾選框：桌面滑鼠移上去或已經在選取時出現，手機只在選取模式出現。
+class _EntryTile extends StatefulWidget {
+  const _EntryTile({
+    required this.entry,
+    required this.space,
+    required this.identity,
+    required this.onTap,
+    this.onLongPress,
+    this.onMore,
+    this.selected = false,
+    this.showCheck,
+    this.onCheck,
+  });
+
+  final Entry entry;
+  final String space;
+  final String identity;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final void Function(RenderBox button)? onMore;
+  final bool selected;
+
+  /// true／false：一定顯示／不顯示勾選框；null：滑鼠移上去才顯示（桌面）。
+  final bool? showCheck;
+  final VoidCallback? onCheck;
+
+  @override
+  State<_EntryTile> createState() => _EntryTileState();
+}
+
+class _EntryTileState extends State<_EntryTile> {
+  bool _hover = false;
+  Uint8List? _thumb;
+  String? _key;
+  ThumbnailRequest? _request;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _start();
+  }
+
+  @override
+  void didUpdateWidget(_EntryTile old) {
+    super.didUpdateWidget(old);
+    _start();
+  }
+
+  @override
+  void dispose() {
+    _request?.cancel();
+    super.dispose();
+  }
+
+  void _start() {
+    final entry = widget.entry;
+    if (entry.isDir || entry.preview != PreviewKind.image) return;
+    final key = ThumbnailCache.keyOf(widget.identity, widget.space, entry);
+    if (key == _key) return;
+    _request?.cancel();
+    _key = key;
+    final state = AppScope.of(context, listen: false);
+    final cached = state.thumbnails.peek(key);
+    _thumb = cached;
+    if (cached != null) return;
+    final client = state.client;
+    final request = _request = state.thumbnails.request(key, () async {
+      try {
+        return (await client.thumbnail(widget.space, entry.path))?.bytes;
+      } on ArthurDriveException catch (e) {
+        if (e.status == 404) return null; // 項目不在了：記成沒有縮圖，不要每次捲過都再要
+        rethrow;
+      }
+    });
+    request.future.then((bytes) {
+      if (mounted && _key == key && bytes != null) setState(() => _thumb = bytes);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final entry = widget.entry;
+    final theme = Theme.of(context);
+    final thumb = _thumb;
+    final Widget picture = thumb != null && thumb.isNotEmpty
+        ? Image.memory(thumb, fit: BoxFit.contain, gaplessPlayback: true, cacheWidth: 320,
+            errorBuilder: (_, _, _) => Icon(iconFor(entry), size: 48, color: theme.colorScheme.onSurfaceVariant))
+        : Icon(iconFor(entry), size: 48, color: entry.isDir ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant);
+    final showCheck = widget.showCheck ?? (widget.selected || _hover);
+    final onMore = widget.onMore;
+    final tile = Material(
+      color: widget.selected ? theme.colorScheme.secondaryContainer.withValues(alpha: 0.6) : Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: widget.selected ? theme.colorScheme.primary : theme.colorScheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: widget.onTap,
+        onLongPress: widget.onLongPress,
+        child: Stack(children: [
+          Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Expanded(
+              child: Container(
+                color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+                padding: const EdgeInsets.all(4),
+                alignment: Alignment.center,
+                child: picture,
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 6, 0, 6),
+              child: Row(children: [
+                Expanded(
+                  child: Text(entry.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall),
+                ),
+                SizedBox(
+                  width: 32,
+                  height: 32,
+                  child: onMore == null
+                      ? null
+                      : Builder(
+                          builder: (button) => IconButton(
+                            padding: EdgeInsets.zero,
+                            icon: const Icon(Icons.more_vert, size: 18),
+                            tooltip: '更多',
+                            onPressed: () => onMore(button.findRenderObject()! as RenderBox),
+                          ),
+                        ),
+                ),
+              ]),
+            ),
+          ]),
+          if (showCheck)
+            Positioned(
+              left: 2,
+              top: 2,
+              child: Checkbox(value: widget.selected, onChanged: (_) => widget.onCheck?.call()),
+            ),
+        ]),
+      ),
+    );
+    if (!isDesktop) return tile;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: tile,
     );
   }
 }

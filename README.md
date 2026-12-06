@@ -39,6 +39,7 @@ App 不直接碰雲端資料夾，全部經過服務的公開入口，權限、�
 | `lib/services/background.dart` | Android 的前景服務、Windows／Mac 的系統匣。 |
 | `lib/services/files.dart` | 選檔案與資料夾、下載的位置、打開下載好的檔案。 |
 | `lib/services/updates.dart` | 讀網頁上的 `version.json` 檢查新版。 |
+| `lib/services/thumbnails.dart` | 大圖示模式的縮圖（同時最多 4 個請求、記憶體裡最多 200 張）。 |
 | `packaging/windows/` | Windows 安裝檔（Inno Setup）。 |
 | `tool/make_icons.ps1` | 產生各平台的圖示。 |
 
@@ -56,9 +57,11 @@ App 不直接碰雲端資料夾，全部經過服務的公開入口，權限、�
 上傳與下載都放進傳輸佇列（存成檔案，App 關掉再打開會接著做），斷掉後從斷的地方接續（細節見 arthur-drive-dart 的 README）。
 
 - **Android**：有東西在傳時開一個前景服務（通知列顯示「正在傳輸 N 個檔案」），App 切到背景也繼續；傳完就關。
-- **Windows／Mac**：還在傳時關視窗，App 縮到系統匣（Mac 的選單列）繼續傳，傳完自動結束；在圖示上按右鍵可以打開或停止。
+- **Windows／Mac**：按視窗的 X 不會結束 App，只把視窗收起來（Windows 留在系統匣、Mac 留在 Dock），傳輸照常繼續；要結束在 Windows 系統匣的圖示按右鍵「結束阿舍雲端硬碟」，Mac 用選單或 ⌘Q。
 
 下載在 Android 存到「下載／阿舍雲」，在 Windows／Mac 存到「下載」資料夾，可以在帳號頁換。
+
+清單可以切換成大圖示（工具列的按鈕，會記住）：圖片顯示服務縮好的縮圖，只在捲到那一格時才要，其他檔案用圖示；搜尋結果維持清單。批次選取（桌面 Ctrl／Shift＋點、手機長按）之後可以下載：選到的資料夾連裡面的東西一起下載、保留結構；本機已經有同名的只在最上層加「 (2)」。Windows 先問存到哪個資料夾；Android 存到「下載／阿舍雲」；Mac 存到「下載項目」（沙盒裡自己選的資料夾，App 重開後就沒有權限寫）。上傳一個資料夾、批次下載時，同一批的請求帶同一個批次識別，阿舍雲的活動紀錄只記一筆。
 
 ### 點網址開 App（只有手機）
 
@@ -70,7 +73,7 @@ App 不直接碰雲端資料夾，全部經過服務的公開入口，權限、�
 
 ### 更新
 
-App 打開時讀網頁上的 `version.json`（一開始就照 `android`、`windows`、`macos` 分開寫），有新版就提示到下載頁下載；`min` 比目前版本新時一定要更新。沒有簽章的 App 不能自己在背景更新。安裝檔放在這個 repo 的 GitHub Release，檔名固定，網頁的下載頁連到 `releases/latest/download/<檔名>`。
+App 打開時讀網頁上的 `version.json`（一開始就照 `android`、`windows`、`macos` 分開寫），有新版就提示到下載頁下載。真正擋住舊版的是阿舍雲管理設定的「App 的最低版本」：服務在 `ping` 帶這個版本，其他請求對比它舊的 App 回 426；App 看到就換成整頁的「需要更新」（不能返回，只能按「下載新版」打開 `version.json` 這個平台的安裝檔，查不到就打開網站的下載頁）。1.0.0 以前的 App 看不懂 426，要讓它們更新還是靠 `version.json` 的 `min`。沒有簽章的 App 不能自己在背景更新。安裝檔放在這個 repo 的 GitHub Release，檔名帶版本號，網頁的下載頁連到 `releases/download/v<版本>/<檔名>`。
 
 ### 沒有簽章的代價
 
@@ -176,9 +179,10 @@ App 打開時讀網頁上的 `version.json`（一開始就照 `android`、`windo
 
 ## Part E. 發布
 
-1. 在這個 repo 建 GitHub Release（標籤 `v<版本>`），附上帶版本號的 `ArthurDrive-App-<版本>.apk`、`ArthurDrive-App-Setup-<版本>.exe`、`ArthurDrive-App-<版本>.dmg`（APK 建出來的檔名沒有版本號，上傳前改名）。
+1. 在這個 repo 建 GitHub Release（標籤 `v<版本>`），附上帶版本號的 `ArthurDrive-App-<版本>.apk`、`ArthurDrive-App-Setup-<版本>.exe`、`ArthurDrive-App-<版本>.dmg`（APK 建出來的檔名沒有版本號，上傳前改名）。Release 說明列出每個安裝檔的 SHA-256（PowerShell `Get-FileHash <檔案>`、Mac `shasum -a 256 <檔案>`），下載的人可以核對。
 2. 更新網頁的 `download.html` 與 `version.json`：下載網址改成 `releases/download/v<版本>/<檔名>`，`version.json` 各平台的 `version` 也改（服務的 API 有不相容的改動時一併提高 `min`），推上網頁的 repo。
 3. 在手機與電腦各裝一次新版，確認登入、瀏覽、上傳、下載。
+4. 要讓舊版不能再用時，新版上了 Release 之後，到阿舍雲管理的設定把「App 的最低版本」改成新版的版本號。
 
 ---
 
@@ -223,6 +227,7 @@ The app never touches the cloud folder directly. Everything goes through the ser
 | `lib/services/background.dart` | The Android foreground service, the Windows/Mac tray icon. |
 | `lib/services/files.dart` | Picking files and folders, download locations, opening downloaded files. |
 | `lib/services/updates.dart` | Checking for a new version via `version.json` on the web page. |
+| `lib/services/thumbnails.dart` | Thumbnails for the large-icon view (at most 4 requests at a time, at most 200 kept in memory). |
 | `packaging/windows/` | Windows installer (Inno Setup). |
 | `tool/make_icons.ps1` | Generates the icons for every platform. |
 
@@ -240,9 +245,11 @@ The arthur-drive session token is kept in the system's secure storage (Android K
 Uploads and downloads go into the transfer queue (saved to a file, so work continues after the app restarts) and resume where they stopped (see the arthur-drive-dart README).
 
 - **Android**: while anything is transferring, a foreground service runs (the notification shows "Transferring N files"), so transfers continue in the background; it stops when they are done.
-- **Windows/Mac**: closing the window mid-transfer hides the app to the tray (the menu bar on Mac); it quits by itself when transfers finish. Right-click the icon to reopen or stop.
+- **Windows/Mac**: closing the window with X does not quit the app; it only hides the window (to the tray on Windows, the Dock on Mac) and transfers carry on. To quit, right-click the Windows tray icon and choose 「結束阿舍雲端硬碟」 (quit), or use the menu or ⌘Q on Mac.
 
 Downloads go to "Download/阿舍雲" on Android and the Downloads folder on Windows/Mac; the account screen can change it.
+
+The list can switch to large icons (a toolbar button, remembered): images show thumbnails made by the service, fetched only when their tile is on screen, other files show icons; search results stay a list. After selecting several items (Ctrl/Shift-click on desktop, long press on phones) you can download them: selected folders come with everything inside, keeping their structure, and a name already taken locally gets " (2)" at the top level only. Windows asks which folder to save to; Android saves to "Download/阿舍雲"; Mac saves to Downloads (in the sandbox a folder you pick is no longer writable after the app restarts). When uploading a folder or downloading a batch, the requests of one batch carry the same batch id, so arthur-drive's activity log records it once.
 
 ### Opening URLs in the app (phones only)
 
@@ -254,7 +261,7 @@ Tapping a `https://arthur-drive.github.io/arthur-drive-web/#…` URL on a phone 
 
 ### Updates
 
-When it opens, the app reads `version.json` on the web page (split by `android`, `windows`, `macos` from the start) and, if there is a newer version, asks you to download it from the download page; if `min` is newer than the running version the update is required. An unsigned app cannot update itself in the background. Installers are on this repo's GitHub Releases under fixed names, and the download page links to `releases/latest/download/<name>`.
+When it opens, the app reads `version.json` on the web page (split by `android`, `windows`, `macos` from the start) and, if there is a newer version, asks you to download it from the download page. What actually blocks old versions is the manager's "minimum app version" setting: the service includes it in `ping` and answers other requests from older apps with 426, and the app then switches to a full-page "update required" screen (no going back; its only button opens this platform's installer from `version.json`, or the web download page if that cannot be read). Apps from 1.0.0 and earlier do not understand 426, so `min` in `version.json` is still what prompts them. An unsigned app cannot update itself in the background. Installers are on this repo's GitHub Releases with the version in their names, and the download page links to `releases/download/v<version>/<name>`.
 
 ### The cost of being unsigned
 
@@ -360,6 +367,7 @@ If the icon changed, regenerate it first: `powershell -NoProfile -ExecutionPolic
 
 ### Part E. Releasing
 
-1. Create a GitHub Release in this repo (tag `v<version>`) with the versioned `ArthurDrive-App-<version>.apk`, `ArthurDrive-App-Setup-<version>.exe` and `ArthurDrive-App-<version>.dmg` attached (the APK is built without the version in its name: rename it before uploading).
+1. Create a GitHub Release in this repo (tag `v<version>`) with the versioned `ArthurDrive-App-<version>.apk`, `ArthurDrive-App-Setup-<version>.exe` and `ArthurDrive-App-<version>.dmg` attached (the APK is built without the version in its name: rename it before uploading). List each installer's SHA-256 in the release notes (PowerShell `Get-FileHash <file>`, Mac `shasum -a 256 <file>`) so downloaders can check it.
 2. Update `download.html` and `version.json` on the web page: point the download links to `releases/download/v<version>/<name>` and set each platform's `version` in `version.json` ( raise `min` too when the service API changes incompatibly) and push the web repo.
 3. Install the new version on a phone and a computer and check sign-in, browsing, upload and download.
+4. To stop old versions from working, once the new version is on Releases set "App 的最低版本" (minimum app version) in the manager's settings to the new version.

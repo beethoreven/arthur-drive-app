@@ -14,6 +14,8 @@ import 'package:path_provider/path_provider.dart';
 import 'config.dart';
 import 'services/background.dart';
 import 'services/google_login.dart';
+import 'services/thumbnails.dart';
+import 'services/updates.dart';
 import 'services/uploads.dart';
 
 enum Phase {
@@ -31,6 +33,9 @@ enum Phase {
 
   /// 其他問題（連結失效、沒有權限、公開入口關閉）：[AppState.problem] 寫原因。
   problem,
+
+  /// 這個 App 的版本低於服務設的最低版本：只能下載新版（[AppState.requiredVersion] 是最低版本）。
+  updateRequired,
 }
 
 class AppState extends ChangeNotifier {
@@ -43,12 +48,22 @@ class AppState extends ChangeNotifier {
   );
   static const _sessionKey = 'arthur_drive_session';
   static const _downloadKey = 'arthur_drive_download_folder';
+  static const _viewKey = 'arthur_drive_view';
 
   late final UserClient client = UserClient(baseUrl: Uri.parse(apiBase), userAgent: userAgent);
   late TransferQueue queue;
 
   /// 上傳的批次（同名檢查、詢問、排進佇列）：不綁在畫面上。
   late final Uploads uploads = Uploads(this);
+
+  /// 大圖示模式的縮圖（記憶體裡最多 200 張）。
+  final thumbnails = ThumbnailCache();
+
+  /// 清單用大圖示顯示（記住上次的選擇，每個資料夾都一樣）。
+  bool gridView = false;
+
+  /// 服務要求的 App 最低版本（[Phase.updateRequired] 時才有）。
+  String? requiredVersion;
   ServiceInfo? info;
   Session? session;
   Me? me;
@@ -99,6 +114,7 @@ class AppState extends ChangeNotifier {
   Future<void> init() async {
     final support = await getApplicationSupportDirectory();
     client.reauthenticate = _reauthenticate;
+    client.onAppTooOld = (e) => requireUpdate(e.min);
     try {
       final saved = await _storage.read(key: _sessionKey);
       if (saved != null) session = Session.fromJson(jsonDecode(saved) as Map);
@@ -110,7 +126,8 @@ class AppState extends ChangeNotifier {
       // 只帶排進來時那個帳號的登入憑證：現在登入的不是它就不帶（佇列本來也不會在那時候送）。
       clientFor: (code, account) => UserClient(baseUrl: Uri.parse(apiBase), userAgent: userAgent)
         ..token = sameAccount(account, session?.email) ? session?.token : null
-        ..link = code,
+        ..link = code
+        ..onAppTooOld = (e) => requireUpdate(e.min),
       currentAccount: () => session?.email,
       secrets: const _SecureSecrets(_storage),
       schedule: () => schedule,
@@ -119,6 +136,7 @@ class AppState extends ChangeNotifier {
     queue.changes.listen(_onTransfers);
     try {
       downloadDir = await _storage.read(key: _downloadKey);
+      gridView = await _storage.read(key: _viewKey) == 'grid';
     } on Object {
       downloadDir = null;
     }
@@ -144,14 +162,38 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setGridView(bool value) async {
+    gridView = value;
+    notifyListeners();
+    try {
+      await _storage.write(key: _viewKey, value: value ? 'grid' : 'list');
+    } on Object {
+      // 存不了就只記這一次
+    }
+  }
+
+  /// 服務說這個版本太舊（ping 的最低版本，或任何請求回 426）：換成「需要更新」，之後都停在那裡。
+  void requireUpdate(String? min) {
+    if (phase == Phase.updateRequired) return;
+    requiredVersion = min;
+    phase = Phase.updateRequired;
+    notifyListeners();
+  }
+
   /// 照目前的身分（登入或連結）重新連線。
   Future<void> boot() async {
+    if (phase == Phase.updateRequired) return;
     phase = Phase.starting;
     problem = null;
     notifyListeners();
     try {
       info = await client.ping();
       offline = null;
+      final min = info!.minAppVersion;
+      if (min != null && compareVersions(appVersion, min) < 0) {
+        requireUpdate(min);
+        return;
+      }
       if (linkCode != null) {
         await _bootLink();
       } else {
@@ -160,9 +202,12 @@ class AppState extends ChangeNotifier {
     } on OfflineException catch (e) {
       _wentOffline(e);
       phase = Phase.offline;
+    } on AppTooOld {
+      // requireUpdate 已經換好畫面。
     } on ArthurDriveException catch (e) {
       _showProblem(e);
     }
+    if (phase == Phase.updateRequired) return;
     notifyListeners();
     if (phase == Phase.ready && pendingRoute != null) {
       final route = pendingRoute!;
@@ -221,6 +266,7 @@ class AppState extends ChangeNotifier {
   }
 
   void _lock({bool forLink = false, String? message}) {
+    if (phase == Phase.updateRequired) return;
     lockCount++;
     phase = Phase.locked;
     lockedForLink = forLink;
@@ -365,6 +411,7 @@ class AppState extends ChangeNotifier {
     } finally {
       if (identical(_reauth, waiting)) _reauth = null;
     }
+    if (phase == Phase.updateRequired) return;
     phase = Phase.ready;
     notifyListeners();
   }

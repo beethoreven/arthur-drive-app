@@ -131,8 +131,8 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     if (state.phase == Phase.ready) WidgetsBinding.instance.addPostFrameCallback((_) => _checkUpdate());
-    if (state.phase == Phase.locked && _shownPhase != Phase.locked) {
-      // 登入失效：登入畫面是這一頁本身，疊在上面的資料夾與對話框（例如「正在刪除」）要收掉，不然會蓋住它。
+    if ((state.phase == Phase.locked || state.phase == Phase.updateRequired) && _shownPhase != state.phase) {
+      // 登入失效或要更新：那個畫面是這一頁本身，疊在上面的資料夾與對話框（例如「正在刪除」）要收掉，不然會蓋住它。
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
       });
@@ -144,6 +144,7 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
       Phase.offline => const StatusScreen.offline(),
       Phase.problem => const StatusScreen.problem(),
       Phase.ready => const SpacesScreen(),
+      Phase.updateRequired => const UpdateRequiredScreen(),
     };
   }
 }

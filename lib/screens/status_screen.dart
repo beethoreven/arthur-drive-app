@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
+import '../config.dart';
+import '../services/updates.dart';
 import '../widgets/common.dart';
 
 /// 連線中、不在線上、有問題（連結失效、沒有權限、公開入口關閉）時的整頁畫面。
@@ -49,5 +51,64 @@ class StatusScreen extends StatelessWidget {
         ]);
     }
     return Scaffold(body: SafeArea(child: Center(child: Padding(padding: const EdgeInsets.all(24), child: body))));
+  }
+}
+
+/// 服務要求的最低版本比這個 App 新：只能下載新版，不能返回、不能繼續用。
+class UpdateRequiredScreen extends StatefulWidget {
+  const UpdateRequiredScreen({super.key});
+
+  @override
+  State<UpdateRequiredScreen> createState() => _UpdateRequiredScreenState();
+}
+
+class _UpdateRequiredScreenState extends State<UpdateRequiredScreen> {
+  bool _opening = false;
+
+  Future<void> _download() async {
+    setState(() => _opening = true);
+    try {
+      await openWebPage(await requiredUpdateUrl());
+    } on Object catch (e) {
+      if (mounted) showSnack(context, '打不開下載頁：$e', error: true);
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    final theme = Theme.of(context);
+    final min = state.requiredVersion;
+    return PopScope(
+      // 返回鍵（Android）也不能離開這一頁回到清單。
+      canPop: false,
+      child: Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.system_update, size: 64, color: theme.colorScheme.primary),
+                const SizedBox(height: 16),
+                Text('需要更新', style: theme.textTheme.titleLarge),
+                const SizedBox(height: 8),
+                Text(
+                  '這個 App 是 $appVersion 版，阿舍雲要求${min == null ? '更新的版本' : ' $min 以上'}才能使用。\n請下載新版安裝，裝好後再打開。',
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 24),
+                FilledButton.icon(
+                  onPressed: _opening ? null : _download,
+                  icon: const Icon(Icons.download),
+                  label: const Text('下載新版'),
+                ),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }

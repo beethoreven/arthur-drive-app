@@ -2,7 +2,8 @@
 ///
 /// version.json 的格式：
 /// {"android": {"version": "0.4.0", "url": "…/releases/latest/download/ArthurDrive-App.apk", "min": "0.4.0"}, "windows": {…}, "macos": {…}}
-/// min：比它舊的版本一定要更新（例如服務的 API 改了）。
+/// min：比它舊的版本提示一定要更新。真正擋住舊版的是服務設的最低版本（ping 的 min_app_version、其他請求回 426），
+/// 見 [AppState] 的 updateRequired。
 library;
 
 import 'dart:convert';
@@ -36,8 +37,8 @@ class UpdateInfo {
   final bool required;
 }
 
-/// 有新版回傳 [UpdateInfo]，沒有或查不到回 null（查不到不打擾使用者）。
-Future<UpdateInfo?> checkForUpdate() async {
+/// version.json 裡這個平台的那一段；查不到回 null。
+Future<Map?> _platformEntry() async {
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
   try {
     final request = await client.getUrl(Uri.parse('${webUrl}version.json'));
@@ -45,7 +46,23 @@ Future<UpdateInfo?> checkForUpdate() async {
     if (response.statusCode != 200) return null;
     final data = jsonDecode(await response.transform(utf8.decoder).join()) as Map;
     final entry = data[platformKey];
-    if (entry is! Map || entry['version'] is! String) return null;
+    return entry is Map ? entry : null;
+  } on Object {
+    return null;
+  } finally {
+    client.close(force: true);
+  }
+}
+
+/// 服務要求更新時（版本低於最低版本）按「下載新版」打開哪裡：version.json 這個平台的安裝檔，
+/// 查不到或不是我們的 GitHub Release 就打開網站的下載頁。
+Future<Uri> requiredUpdateUrl() async => trustedDownload((await _platformEntry())?['url']) ?? Uri.parse('${webUrl}download.html');
+
+/// 有新版回傳 [UpdateInfo]，沒有或查不到回 null（查不到不打擾使用者）。
+Future<UpdateInfo?> checkForUpdate() async {
+  try {
+    final entry = await _platformEntry();
+    if (entry == null || entry['version'] is! String) return null;
     final latest = entry['version'] as String;
     if (compareVersions(latest, appVersion) <= 0) return null;
     final min = entry['min'] is String ? entry['min'] as String : null;
@@ -58,8 +75,6 @@ Future<UpdateInfo?> checkForUpdate() async {
     );
   } on Object {
     return null;
-  } finally {
-    client.close(force: true);
   }
 }
 

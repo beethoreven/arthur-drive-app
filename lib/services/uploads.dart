@@ -109,6 +109,12 @@ class Uploads extends ChangeNotifier {
 
       bool? rememberOverwrite;
       final added = <String>{};
+      // 選到（或拖進來）的每個資料夾一個批次：服務把那個資料夾的上傳記成一筆。
+      final batches = <String, Batch>{};
+      Batch? batchOf(String relativePath) {
+        final top = topFolderOf(relativePath);
+        return top == null ? null : batches.putIfAbsent(top, () => Batch.create(joinPath(folder, top)));
+      }
       var skipped = 0, cancelledFrom = -1;
       final clashCount = exists.where((e) => e).length;
       var asked = 0;
@@ -154,6 +160,7 @@ class Uploads extends ChangeNotifier {
           overwrite: overwrite,
           skipped: skip,
           localAccess: accessFor?.call(item.localPath),
+          batch: batchOf(item.relativePath),
         );
         if (skip == null) added.add(job.id);
       }
