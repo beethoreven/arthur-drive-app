@@ -562,17 +562,15 @@ class _BrowserScreenState extends State<BrowserScreen> {
     final epoch = state.lockCount;
     final progress = ValueNotifier<int>(0);
     final failures = <(Entry, Object)>[];
-    BuildContext? dialogContext;
-    final dialog = showDialog<void>(
+    // 用 route 本身來關，不靠 builder 給的 context：迴圈沒等網路就結束時對話框還沒畫出來，會關不掉。
+    final navigator = Navigator.of(context);
+    final route = DialogRoute<void>(
       context: context,
       barrierDismissible: false,
       builder: (context) => PopScope(
         canPop: false,
         child: AlertDialog(
-          title: Builder(builder: (context) {
-            dialogContext = context;
-            return const Text('正在刪除');
-          }),
+          title: const Text('正在刪除'),
           content: ValueListenableBuilder<int>(
             valueListenable: progress,
             builder: (_, done, _) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -584,6 +582,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         ),
       ),
     );
+    final dialog = navigator.push(route);
     var notTried = 0;
     var stoppedForIdentity = false;
     for (var i = 0; i < targets.length; i++) {
@@ -608,9 +607,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
       }
       progress.value++;
     }
-    // 進度框可能已經被登入畫面收掉了：只有它還在時才關它，不要關到別的畫面。
-    final shown = dialogContext;
-    if (shown != null && shown.mounted) Navigator.of(shown).pop();
+    // 進度框可能已經被登入畫面收掉了：只有它還在時才關它；只移除它自己，不要關到蓋在上面的別的畫面。
+    if (route.isActive) navigator.removeRoute(route);
     await dialog;
     progress.dispose();
     final deleted = targets.length - failures.length - notTried;
@@ -681,17 +679,16 @@ class _BrowserScreenState extends State<BrowserScreen> {
     // 選到的資料夾一層一層問清單，找出裡面所有的檔案（顯示找到幾個，可以取消）。
     final found = ValueNotifier<int>(0);
     var cancelled = false;
-    BuildContext? dialogContext;
-    final dialog = showDialog<void>(
+    // 用 route 本身來關：只選檔案時下面的迴圈不用等網路，對話框還沒畫出來就跑完了，
+    // 等 builder 給 context 再 pop 會關不掉、一直卡在這個對話框。
+    final navigator = Navigator.of(context);
+    final route = DialogRoute<void>(
       context: context,
       barrierDismissible: false,
       builder: (context) => PopScope(
         canPop: false,
         child: AlertDialog(
-          title: Builder(builder: (context) {
-            dialogContext = context;
-            return const Text('正在整理要下載的檔案');
-          }),
+          title: const Text('正在整理要下載的檔案'),
           content: ValueListenableBuilder<int>(
             valueListenable: found,
             builder: (_, n, _) => Text('已找到 $n 個檔案'),
@@ -700,6 +697,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         ),
       ),
     );
+    final dialog = navigator.push(route);
     final sep = Platform.pathSeparator;
     final taken = [
       for (final job in state.queue.jobs)
@@ -741,8 +739,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       if (e is OfflineException) state.reportOffline(e);
       error = e;
     }
-    final shown = dialogContext;
-    if (shown != null && shown.mounted) Navigator.of(shown).pop();
+    if (route.isActive) navigator.removeRoute(route);
     await dialog;
     found.dispose();
     if (stop()) {
