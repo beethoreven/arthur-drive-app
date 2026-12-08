@@ -90,7 +90,6 @@ class AppState extends ChangeNotifier {
 
   /// 最近一次連線的錯誤（畫面頂端的「不在線上」）。
   OfflineException? offline;
-  DateTime? nextRetry;
 
   /// [offline] 是「正在傳檔案時等不到回應」：橫幅改說回應太慢，不說不在線上。
   bool offlineSlow = false;
@@ -299,7 +298,6 @@ class AppState extends ChangeNotifier {
   void _wentOffline(OfflineException e) {
     offline = e;
     offlineSlow = slowNotOffline(e);
-    nextRetry = nextProbe(DateTime.now().toUtc(), schedule?.windows).toLocal();
   }
 
   /// 畫面上的請求連不上時呼叫（顯示「不在線上」的橫幅）。
