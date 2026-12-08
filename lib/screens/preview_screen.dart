@@ -102,7 +102,7 @@ class _PreviewScreenState extends State<PreviewScreen> {
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(describeError(_error!), textAlign: TextAlign.center),
+            Text(AppScope.of(context, listen: false).describe(_error!), textAlign: TextAlign.center),
             const SizedBox(height: 16),
             FilledButton.icon(onPressed: _load, icon: const Icon(Icons.refresh), label: const Text('重試')),
           ]),

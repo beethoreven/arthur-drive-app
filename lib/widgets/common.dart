@@ -55,7 +55,7 @@ Future<T?> guarded<T>(BuildContext context, Future<T> Function() action) async {
     return result;
   } on OfflineException catch (e) {
     state.reportOffline(e);
-    if (context.mounted) showSnack(context, describeError(e), error: true);
+    if (context.mounted) showSnack(context, state.describe(e), error: true);
   } on ArthurDriveException catch (e) {
     if (context.mounted) showSnack(context, describeError(e), error: true);
   } on ArgumentError catch (e) {
@@ -144,7 +144,7 @@ Future<void> showUpdateDialog(BuildContext context, UpdateInfo update) async {
   );
 }
 
-/// 不在線上的橫幅：下一次什麼時候再試、現在重試。
+/// 不在線上的橫幅：下一次什麼時候再試、現在重試。正在傳檔案時等不到回應，改說回應太慢。
 class OfflineBanner extends StatelessWidget {
   const OfflineBanner({super.key, required this.onRetry});
   final VoidCallback onRetry;
@@ -158,9 +158,11 @@ class OfflineBanner extends StatelessWidget {
       color: scheme.errorContainer,
       child: ListTile(
         dense: true,
-        leading: Icon(Icons.cloud_off, color: scheme.onErrorContainer),
-        title: Text('阿舍雲現在不在線上', style: TextStyle(color: scheme.onErrorContainer)),
-        subtitle: Text(offlineHint(state), style: TextStyle(color: scheme.onErrorContainer)),
+        leading: Icon(state.offlineSlow ? Icons.hourglass_top : Icons.cloud_off, color: scheme.onErrorContainer),
+        title: Text(state.offlineSlow ? '阿舍雲現在回應太慢' : '阿舍雲現在不在線上',
+            style: TextStyle(color: scheme.onErrorContainer)),
+        subtitle: Text(state.offlineSlow ? '可能正在傳大檔案，佔滿了連線；等一下再試。' : offlineHint(state),
+            style: TextStyle(color: scheme.onErrorContainer)),
         trailing: TextButton(onPressed: onRetry, child: const Text('重試')),
       ),
     );

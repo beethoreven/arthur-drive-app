@@ -93,7 +93,7 @@ class _SharedWithMeState extends State<_SharedWithMe> {
         }
       } else if (reply != null) {
         if (reply is OfflineException) state.reportOffline(reply);
-        problems.add('「${space.name}」找不了：${describeError(reply)}');
+        problems.add('「${space.name}」找不了：${state.describe(reply)}');
       }
     }
     // 合併：淺的先列（照路徑的層數），同一層照原本的順序；總共最多 200 筆。

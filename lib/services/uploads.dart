@@ -72,7 +72,7 @@ class Uploads extends ChangeNotifier {
           foldersMade++;
         } on Object catch (e) {
           if (e is OfflineException) state.reportOffline(e);
-          showRootSnack('建不了資料夾「$dir」：${describeError(e)}', error: true);
+          showRootSnack('建不了資料夾「$dir」：${state.describe(e)}', error: true);
           return;
         }
       }

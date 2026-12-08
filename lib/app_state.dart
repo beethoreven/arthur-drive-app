@@ -92,6 +92,21 @@ class AppState extends ChangeNotifier {
   OfflineException? offline;
   DateTime? nextRetry;
 
+  /// [offline] 是「正在傳檔案時等不到回應」：橫幅改說回應太慢，不說不在線上。
+  bool offlineSlow = false;
+
+  /// 傳輸佇列裡有正在傳的下載或上傳（跟著佇列的改變更新）。
+  bool transferring = false;
+
+  /// 等不到回應、可是正在傳檔案：多半是頻寬被傳輸佔滿或連線變慢，阿舍雲本身還在。
+  /// 連不上（network）、服務沒開（notArthurDrive）照樣算不在線上。
+  bool slowNotOffline(Object e) => e is OfflineException && e.reason == OfflineReason.timeout && transferring;
+
+  /// 給人看的錯誤：跟 [describeError] 一樣，只多分辨「正在傳檔案時回應太慢」。
+  String describe(Object e) => slowNotOffline(e) ? slowMessage : describeError(e);
+
+  static const slowMessage = '阿舍雲現在回應太慢（可能正在傳大檔案），稍後再試';
+
   List<Space> get spaces => link != null ? [link!.space] : (me?.spaces ?? const []);
   bool get isOwner => me?.isOwner ?? false;
   String? get email => link?.email ?? session?.email ?? me?.email;
@@ -283,6 +298,7 @@ class AppState extends ChangeNotifier {
 
   void _wentOffline(OfflineException e) {
     offline = e;
+    offlineSlow = slowNotOffline(e);
     nextRetry = nextProbe(DateTime.now().toUtc(), schedule?.windows).toLocal();
   }
 
@@ -465,6 +481,7 @@ class AppState extends ChangeNotifier {
   // ------------------------------------------------------------ 傳輸
 
   void _onTransfers(List<TransferJob> jobs) {
+    transferring = jobs.any((j) => j.state == JobState.running);
     final active = jobs.any((j) => j.state == JobState.running || j.state == JobState.queued);
     Background.instance.setActive(active, count: jobs.where((j) => !j.state.finished).length);
     if (queue.waitingForLogin && phase == Phase.ready && session == null) {

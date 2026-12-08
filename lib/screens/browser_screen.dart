@@ -636,7 +636,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       showSnack(context, '已刪除 $deleted 個');
     } else if (failures.length == 1) {
       final (entry, error) = failures.single;
-      showSnack(context, '已刪除 $deleted 個，1 個沒刪成：「${entry.name}」${describeError(error)}', error: true);
+      showSnack(context, '已刪除 $deleted 個，1 個沒刪成：「${entry.name}」${state.describe(error)}', error: true);
     } else {
       await showDialog<void>(
         context: context,
@@ -645,7 +645,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
           content: SingleChildScrollView(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
               for (final (entry, error) in failures)
-                Padding(padding: const EdgeInsets.only(bottom: 8), child: Text('「${entry.name}」${describeError(error)}')),
+                Padding(padding: const EdgeInsets.only(bottom: 8), child: Text('「${entry.name}」${state.describe(error)}')),
             ]),
           ),
           actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('關閉'))],
@@ -751,7 +751,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       return;
     }
     if (error != null) {
-      showRootSnack('沒有下載：${describeError(error)}', error: true);
+      showRootSnack('沒有下載：${state.describe(error)}', error: true);
       return;
     }
     try {
@@ -1079,7 +1079,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(describeError(_error!), textAlign: TextAlign.center),
+            Text(AppScope.of(context, listen: false).describe(_error!), textAlign: TextAlign.center),
             const SizedBox(height: 16),
             FilledButton.icon(onPressed: _load, icon: const Icon(Icons.refresh), label: const Text('重試')),
           ]),
@@ -1688,7 +1688,7 @@ class _FolderPickerState extends State<FolderPicker> {
         leading: IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context)),
       ),
       body: _error != null
-          ? Center(child: Text(describeError(_error!)))
+          ? Center(child: Text(AppScope.of(context, listen: false).describe(_error!)))
           : _folders == null
               ? const Center(child: CircularProgressIndicator())
               : ListView(children: [

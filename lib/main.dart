@@ -100,7 +100,7 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
         }
         target = resolved;
       } on Object catch (e) {
-        if (mounted) showSnack(context, describeError(e), error: true);
+        if (mounted) showSnack(context, state.describe(e), error: true);
         return;
       }
     }
