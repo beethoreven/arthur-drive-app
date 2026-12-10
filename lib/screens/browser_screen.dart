@@ -7,6 +7,7 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app_state.dart';
 import '../config.dart';
 import '../services/files.dart';
 import '../services/thumbnails.dart';
@@ -281,6 +282,12 @@ class _BrowserScreenState extends State<BrowserScreen> {
   SearchResults? _searchResults;
   Object? _searchError;
   int _searchGeneration = 0;
+  // 斷線時沒建成的資料夾（路徑，連同當時的帳號）：重新連上時補建，不用再按一次「新增資料夾」。
+  final _pendingFolders = <(String, String)>[];
+  bool _retryingFolders = false;
+  // 重新連上（別的請求成功、把「不在線上」清掉）時這一層也重新讀，不留斷線前的舊畫面。
+  AppState? _state;
+  bool _wasOffline = false;
 
   @override
   void initState() {
@@ -289,7 +296,27 @@ class _BrowserScreenState extends State<BrowserScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final state = AppScope.of(context, listen: false);
+    if (!identical(state, _state)) {
+      _state?.removeListener(_onAppState);
+      _state = state..addListener(_onAppState);
+      _wasOffline = state.offline != null;
+    }
+  }
+
+  void _onAppState() {
+    final offline = _state?.offline != null;
+    final cameBack = _wasOffline && !offline;
+    _wasOffline = offline;
+    // 這一層自己讀成功時（_loading 還是 true）不用再讀一次。
+    if (cameBack && mounted && !_loading) unawaited(_load());
+  }
+
+  @override
   void dispose() {
+    _state?.removeListener(_onAppState);
     _searchText.dispose();
     _searchFocus.dispose();
     super.dispose();
@@ -311,6 +338,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         _selected.retainWhere((path) => listing.entries.any((e) => e.path == path));
         if (_selected.isEmpty) _anchor = null;
       });
+      if (_pendingFolders.isNotEmpty) unawaited(_retryPendingFolders());
     } on Object catch (e) {
       if (e is OfflineException) state.reportOffline(e);
       if (!mounted || generation != _generation) return;
@@ -856,8 +884,58 @@ class _BrowserScreenState extends State<BrowserScreen> {
     final state = AppScope.of(context, listen: false);
     final name = await askText(context, '新增資料夾', hint: '資料夾名稱', validate: (v) => checkName(normalizeName(v)));
     if (name == null || !mounted) return;
-    final ok = await guarded(context, () => state.client.mkdir(widget.space.id, joinPath(widget.path, normalizeName(name))));
-    if (ok != null) unawaited(_load());
+    final folderName = normalizeName(name);
+    final path = joinPath(widget.path, folderName);
+    try {
+      await state.client.mkdir(widget.space.id, path);
+      state.clearOffline();
+    } on OfflineException catch (e) {
+      state.reportOffline(e);
+      if (!_pendingFolders.any((p) => p.$1 == path)) _pendingFolders.add((path, state.identity));
+      if (mounted) {
+        showSnack(context, '阿舍雲現在不在線上：「$folderName」還沒建好，重新連上（或按「重試」）時會自動再建一次。', error: true);
+      }
+      return;
+    } on ArthurDriveException catch (e) {
+      if (mounted) showSnack(context, describeError(e), error: true);
+      return;
+    } on ArgumentError catch (e) {
+      if (mounted) showSnack(context, '${e.message}', error: true);
+      return;
+    }
+    if (mounted) unawaited(_load());
+  }
+
+  /// 補建斷線時沒建成的資料夾。換了帳號或連結的不建；又連不上就留著等下一次。
+  Future<void> _retryPendingFolders() async {
+    if (_retryingFolders) return;
+    _retryingFolders = true;
+    final state = AppScope.of(context, listen: false);
+    var made = 0;
+    try {
+      for (final (path, identity) in List.of(_pendingFolders)) {
+        if (!mounted) return;
+        _pendingFolders.removeWhere((p) => p.$1 == path);
+        if (identity != state.identity) continue;
+        try {
+          await state.client.mkdir(widget.space.id, path);
+          state.clearOffline();
+          made++;
+        } on OfflineException catch (e) {
+          _pendingFolders.insert(0, (path, identity));
+          state.reportOffline(e);
+          return;
+        } on ArthurDriveException catch (e) {
+          if (mounted) showSnack(context, '「${path.split('/').last}」沒有建好：${describeError(e)}', error: true);
+        }
+      }
+    } finally {
+      _retryingFolders = false;
+      if (made > 0 && mounted) {
+        showSnack(context, made == 1 ? '重新連上了：斷線時要建的資料夾建好了' : '重新連上了：斷線時要建的 $made 個資料夾建好了');
+        unawaited(_load());
+      }
+    }
   }
 
   List<_Act> get _addActions => [
