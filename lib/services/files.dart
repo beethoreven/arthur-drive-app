@@ -138,7 +138,7 @@ Future<void> cleanUploadCache(Set<String> stillNeeded) async {
 }
 
 /// 下載的檔案放哪裡：
-/// - Android：「下載」裡的「阿舍雲」資料夾（檔案管理員看得到）。
+/// - Android：「下載」裡的「阿舍雲」資料夾（檔案管理員看得到；下載完會請系統掃描，圖片、影片也會出現在相簿，見 media_scan.dart）。
 /// - 桌面：使用者在帳號頁選的資料夾，沒選過就是「下載」資料夾。
 Future<String> downloadFolder({String? chosen}) async {
   if (Platform.isAndroid) {

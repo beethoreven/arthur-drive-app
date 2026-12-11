@@ -14,6 +14,7 @@ import 'package:path_provider/path_provider.dart';
 import 'config.dart';
 import 'services/background.dart';
 import 'services/google_login.dart';
+import 'services/media_scan.dart';
 import 'services/thumbnails.dart';
 import 'services/updates.dart';
 import 'services/uploads.dart';
@@ -478,7 +479,11 @@ class AppState extends ChangeNotifier {
 
   // ------------------------------------------------------------ 傳輸
 
+  /// Android：下載完成的檔案請系統掃描，圖片、影片才會出現在相簿。
+  final mediaScan = MediaScan();
+
   void _onTransfers(List<TransferJob> jobs) {
+    unawaited(mediaScan.onTransfers(jobs));
     transferring = jobs.any((j) => j.state == JobState.running);
     final active = jobs.any((j) => j.state == JobState.running || j.state == JobState.queued);
     Background.instance.setActive(active, count: jobs.where((j) => !j.state.finished).length);
