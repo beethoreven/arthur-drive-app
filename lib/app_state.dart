@@ -13,11 +13,13 @@ import 'package:path_provider/path_provider.dart';
 
 import 'config.dart';
 import 'services/background.dart';
+import 'services/download_notices.dart';
 import 'services/google_login.dart';
 import 'services/media_scan.dart';
 import 'services/thumbnails.dart';
 import 'services/updates.dart';
 import 'services/uploads.dart';
+import 'widgets/common.dart';
 
 enum Phase {
   /// 剛打開，正在連線。
@@ -482,8 +484,12 @@ class AppState extends ChangeNotifier {
   /// Android：下載完成的檔案請系統掃描，圖片、影片才會出現在相簿。
   final mediaScan = MediaScan();
 
+  /// 下載好了（或失敗）時顯示一句。
+  final downloadNotices = DownloadNotices(showRootSnack);
+
   void _onTransfers(List<TransferJob> jobs) {
     unawaited(mediaScan.onTransfers(jobs));
+    downloadNotices.onTransfers(jobs);
     transferring = jobs.any((j) => j.state == JobState.running);
     final active = jobs.any((j) => j.state == JobState.running || j.state == JobState.queued);
     Background.instance.setActive(active, count: jobs.where((j) => !j.state.finished).length);
