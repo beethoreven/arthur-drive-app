@@ -4,7 +4,9 @@
 #   2. DMG 裡放「阿舍雲端硬碟.app」、「應用程式」捷徑、安裝說明、解除安裝
 #
 # 環境變數：
-#   DESKTOP_CLIENT_ID, DESKTOP_CLIENT_SECRET  Google OAuth「電腦版應用程式」用戶端（必填）
+#   DESKTOP_CLIENT_ID, DESKTOP_CLIENT_SECRET  Google OAuth「電腦版應用程式」用戶端。沒設時從登入鑰匙圈讀
+#                                             （項目名稱 arthur-drive-desktop-client-id、
+#                                             arthur-drive-desktop-client-secret，見 README 的建置一節）
 #   FLUTTER                                   要用的 flutter 指令（預設 fvm flutter，版本照 .fvmrc）
 #   SKIP_LAUNCH_CHECK=1                       不做封裝前的啟動檢查（沒有登入畫面的環境才用）
 #   SIGN_IDENTITY                             簽章用的憑證（雜湊或名稱）；沒設就用鑰匙圈裡第一張「Apple Development」
@@ -37,8 +39,19 @@ if [ -z "$VERSION" ]; then
 fi
 DMG="$DIST/ArthurDrive-App-${VERSION}.dmg"
 
+# 從鑰匙圈讀（值不印出來）；第一次讀時 macOS 會問要不要讓 security 使用這個項目。
+from_keychain() {
+  security find-generic-password -a "$USER" -s "$1" -w 2>/dev/null || true
+}
+if [ -z "${DESKTOP_CLIENT_ID:-}" ]; then
+  DESKTOP_CLIENT_ID="$(from_keychain arthur-drive-desktop-client-id)"
+fi
+if [ -z "${DESKTOP_CLIENT_SECRET:-}" ]; then
+  DESKTOP_CLIENT_SECRET="$(from_keychain arthur-drive-desktop-client-secret)"
+fi
 if [ -z "${DESKTOP_CLIENT_ID:-}" ] || [ -z "${DESKTOP_CLIENT_SECRET:-}" ]; then
-  echo "請先設定 DESKTOP_CLIENT_ID 與 DESKTOP_CLIENT_SECRET（Google OAuth「電腦版應用程式」用戶端）。"
+  echo "找不到 Google OAuth「電腦版應用程式」用戶端：設定 DESKTOP_CLIENT_ID 與 DESKTOP_CLIENT_SECRET，"
+  echo "或存進登入鑰匙圈（arthur-drive-desktop-client-id、arthur-drive-desktop-client-secret）。"
   exit 1
 fi
 

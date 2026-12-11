@@ -177,6 +177,13 @@ App 打開時讀網頁上的 `version.json`（一開始就照 `android`、`windo
 
   產出 `packaging/macos/dist/ArthurDrive-App-<版本>.dmg`（版本取自 `pubspec.yaml`，去掉 `+` 後面的建置編號）。DMG 裡有「阿舍雲端硬碟.app」、「應用程式」捷徑、安裝說明與「解除安裝.command」。
 
+  不想每次 export 的話，把兩個值存進登入鑰匙圈（執行後照提示貼上），之後沒設環境變數時 `build_dmg.sh` 會自己去讀；第一次讀時 macOS 會問要不要允許：
+
+  ```bash
+  security add-generic-password -a "$USER" -s arthur-drive-desktop-client-id -w
+  security add-generic-password -a "$USER" -s arthur-drive-desktop-client-secret -w
+  ```
+
 ## Part E. 發布
 
 1. 在這個 repo 建 GitHub Release（標籤 `v<版本>`），附上帶版本號的 `ArthurDrive-App-<版本>.apk`、`ArthurDrive-App-Setup-<版本>.exe`、`ArthurDrive-App-<版本>.dmg`（APK 建出來的檔名沒有版本號，上傳前改名）。Release 說明列出每個安裝檔的 SHA-256（PowerShell `Get-FileHash <檔案>`、Mac `shasum -a 256 <檔案>`），下載的人可以核對。
@@ -364,6 +371,13 @@ If the icon changed, regenerate it first: `powershell -NoProfile -ExecutionPolic
   ```
 
   Produces `packaging/macos/dist/ArthurDrive-App-<version>.dmg` (the version comes from `pubspec.yaml`, without the build number after `+`), containing 阿舍雲端硬碟.app, an Applications shortcut, install notes and an uninstaller (解除安裝.command).
+
+  To avoid exporting them every time, store both values in the login keychain (paste each when prompted); when the environment variables are not set, `build_dmg.sh` reads them from there. macOS asks for permission the first time:
+
+  ```bash
+  security add-generic-password -a "$USER" -s arthur-drive-desktop-client-id -w
+  security add-generic-password -a "$USER" -s arthur-drive-desktop-client-secret -w
+  ```
 
 ### Part E. Releasing
 
