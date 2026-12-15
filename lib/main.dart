@@ -91,11 +91,11 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
     final navigator = Navigator.of(context);
     navigator.popUntil((r) => r.isFirst);
     var target = route;
-    if (!route.isLink && route.space != null && !state.spaces.any((s) => s.id == route.space)) {
+    if (!route.isLink && (route.item != null || (route.space != null && !state.spaces.any((s) => s.id == route.space)))) {
       try {
-        final resolved = await state.resolveForOwner(route);
+        final resolved = await state.resolve(route);
         if (resolved == null) {
-          if (mounted) showSnack(context, '找不到這個項目，可能已經不再分享給你。', error: true);
+          if (mounted) showSnack(context, AppState.itemNotFound, error: true);
           return;
         }
         target = resolved;

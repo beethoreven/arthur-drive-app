@@ -171,9 +171,18 @@ class EntryMenu {
     if (context.mounted) showSnack(context, '已加入下載：${entry.name}');
   }
 
+  /// 複製網址。登入的人複製項目的網址（#item=<代號>）：誰打開都照他自己的權限算，改名或搬移後照樣能用；
+  /// 經由連結的人複製連結底下的位置。
   Future<void> copyLink(String path) async {
     final state = AppScope.of(context, listen: false);
-    final route = DriveRoute(link: state.linkCode, space: state.linkCode == null ? space.id : null, path: path);
+    final DriveRoute route;
+    if (state.linkCode != null) {
+      route = DriveRoute(link: state.linkCode, path: path);
+    } else {
+      final code = await guarded(context, () => state.client.itemCode(space.id, path));
+      if (code == null || !context.mounted) return;
+      route = DriveRoute(item: code);
+    }
     await Clipboard.setData(ClipboardData(text: '$webUrl#${route.toFragment()}'));
     if (context.mounted) showSnack(context, '已複製網址');
   }

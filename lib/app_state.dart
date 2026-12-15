@@ -446,12 +446,12 @@ class AppState extends ChangeNotifier {
 
   // ------------------------------------------------------------ 網址（App Links、分享的網址）
 
-  /// 打開阿舍雲的網址：經由連結、某一筆分享、或擁有者的位置。
+  /// 打開阿舍雲的網址：經由連結、某一個項目（#item=）、某一筆分享、或擁有者的位置。
   Future<void> openRoute(DriveRoute route) async {
     final wasLink = linkCode;
     if (route.isLink) {
       linkCode = route.link;
-    } else if (route.space != null) {
+    } else if (route.space != null || route.item != null) {
       linkCode = null;
     }
     if (linkCode != wasLink || phase != Phase.ready) {
@@ -463,12 +463,28 @@ class AppState extends ChangeNotifier {
     _routes.add(route);
   }
 
-  /// 擁有者打開分享的網址（#space=s12）：換成那筆分享在雲端硬碟裡的位置。
-  Future<DriveRoute?> resolveForOwner(DriveRoute route) async {
-    final shareId = route.shareId;
-    if (!isOwner || shareId == null) return null;
-    final location = await client.shareLocation(shareId);
-    return DriveRoute(space: location.space, path: [location.path, route.path].where((p) => p.isNotEmpty).join('/'));
+  /// 網址打不開時的那一句話：不存在、不見了、在垃圾桶、沒有權限都一樣（服務也不透露是哪一種）。
+  static const itemNotFound = '找不到這個項目，或你目前登入的帳號沒有權限。';
+
+  /// 換成這個人要打開的位置：
+  /// - #item=<代號>：問服務這個項目對自己要從哪裡打開（照自己的權限）；是檔案就打開它所在的資料夾。
+  /// - 舊的分享網址（#space=s12）而自己不是那一筆的成員：擁有者換成雲端硬碟裡的位置，其他人換成自己看得到它的空間。
+  /// 找不到或沒有權限回 null。
+  Future<DriveRoute?> resolve(DriveRoute route) async {
+    try {
+      if (route.item != null) {
+        final place = await client.itemPlace(route.item!);
+        final path = place.isFile ? (place.path.contains('/') ? place.path.substring(0, place.path.lastIndexOf('/')) : '') : place.path;
+        return DriveRoute(space: place.space, path: path);
+      }
+      final shareId = route.shareId;
+      if (shareId == null) return null;
+      final location = await client.shareLocation(shareId);
+      return DriveRoute(space: location.space, path: [location.path, route.path].where((p) => p.isNotEmpty).join('/'));
+    } on ArthurDriveException catch (e) {
+      if (e.status == 404 || e.status == 403) return null;
+      rethrow;
+    }
   }
 
   /// 離開連結，回到自己的帳號。
