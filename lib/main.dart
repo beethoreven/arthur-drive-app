@@ -104,9 +104,25 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
         return;
       }
     }
-    final space = state.spaces.where((s) => s.id == (target.isLink ? 'link' : target.space)).firstOrNull;
-    if (space == null || !mounted) return;
-    unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => BrowserScreen(space: space, path: target.path))));
+    Space? spaceOf() => state.spaces.where((s) => s.id == (target.isLink ? 'link' : target.space)).firstOrNull;
+    var space = spaceOf();
+    if (space == null && !target.isLink) {
+      // App 開著之後才分享給這個人的：空間清單是登入時拿的，先重新拿一次。
+      try {
+        await state.refreshSpaces();
+      } on Object catch (e) {
+        if (mounted) showSnack(context, state.describe(e), error: true);
+        return;
+      }
+      space = spaceOf();
+    }
+    if (!mounted) return;
+    if (space == null) {
+      showSnack(context, AppState.itemNotFound, error: true);
+      return;
+    }
+    final opened = space;
+    unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => BrowserScreen(space: opened, path: target.path))));
   }
 
   Future<void> _checkUpdate() async {

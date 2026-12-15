@@ -487,6 +487,13 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 重新拿一次這個人能進的空間：App 開著之後才分享給他的，不在登入時拿的清單裡。
+  Future<void> refreshSpaces() async {
+    if (link != null || session == null) return;
+    me = await client.me();
+    notifyListeners();
+  }
+
   /// 離開連結，回到自己的帳號。
   Future<void> leaveLink() async {
     _abandonReauth();
