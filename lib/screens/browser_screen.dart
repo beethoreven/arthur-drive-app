@@ -129,6 +129,7 @@ class EntryMenu {
     required this.onChanged,
     required this.onOpen,
     this.onOpenFolder,
+    this.onDownloadFolder,
     this.sheetOpen,
   });
 
@@ -142,6 +143,9 @@ class EntryMenu {
 
   /// 搜尋結果才有：「打開所在資料夾」。
   final ValueChanged<String>? onOpenFolder;
+
+  /// 桌面才有：下載整個資料夾（保留結構，跟批次選取的下載同一套）。
+  final ValueChanged<Entry>? onDownloadFolder;
   final ValueChanged<bool>? sheetOpen;
 
   /// 位置的開頭：擁有者「阿舍雲端硬碟」、被分享的人「阿舍雲端硬碟 / 分享名稱」、經由連結的人從連結的名稱開始。
@@ -240,6 +244,7 @@ class EntryMenu {
           _Act(Icons.visibility_outlined, '預覽', () => onOpen(entry)),
         if (entry.isDir) _Act(Icons.folder_open, '打開', () => onOpen(entry)),
         if (!entry.isDir) _Act(Icons.download_outlined, '下載', () => download(entry)),
+        if (entry.isDir && onDownloadFolder != null) _Act(Icons.download_outlined, '下載', () => onDownloadFolder!(entry)),
         _Act(Icons.link, '複製網址', () => copyLink(entry.path)),
         if (onOpenFolder != null)
           _Act(Icons.drive_folder_upload_outlined, '打開所在資料夾', () => onOpenFolder!(parentPath(entry.path))),
@@ -465,6 +470,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         onChanged: _changed,
         onOpen: fromSearch ? (entry) => _openHit(_hitFor(entry)) : _open,
         onOpenFolder: fromSearch ? _openFolder : null,
+        onDownloadFolder: isDesktop ? (entry) => _downloadEntries([entry]) : null,
         sheetOpen: (open) {
           if (mounted) setState(() => _sheetOpen = open);
         },
@@ -696,16 +702,20 @@ class _BrowserScreenState extends State<BrowserScreen> {
   ///
   /// 存到哪裡：Windows 先問（從現在的下載資料夾開始）；Android 是「下載／阿舍雲」；Mac 是「下載項目」
   /// （沙盒裡自己選的資料夾，App 重開後就沒有權限寫，排著還沒下載的會失敗）。
-  Future<void> _downloadSelected() async {
+  Future<void> _downloadSelected() => _downloadEntries(_visible.where((e) => _selected.contains(e.path)).toList());
+
+  /// 下載這幾項（同一層的；選單的「下載」資料夾時只有一項，可能是搜尋結果裡別層的）。
+  Future<void> _downloadEntries(List<Entry> targets) async {
     final state = AppScope.of(context, listen: false);
     final identity = state.identity;
     final epoch = state.lockCount;
-    final targets = _visible.where((e) => _selected.contains(e.path)).toList();
     if (targets.isEmpty) return;
     final String folder;
     if (Platform.isWindows || Platform.isLinux) {
       final current = await downloadFolder(chosen: state.downloadDir);
-      final picked = await chooseDownloadFolder(title: '下載 ${targets.length} 個項目到哪個資料夾', initial: current);
+      final picked = await chooseDownloadFolder(
+          title: targets.length == 1 ? '下載「${targets.first.name}」到哪個資料夾' : '下載 ${targets.length} 個項目到哪個資料夾',
+          initial: current);
       if (picked == null) return;
       folder = picked;
     } else {
@@ -799,7 +809,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       showRootSnack('沒有下載：建不了本機的資料夾（${e.path ?? e.message}）', error: true);
       return;
     }
-    final batch = Batch.create(widget.path);
+    final batch = Batch.create(parentPath(targets.first.path));
     for (final (remote, local) in files) {
       state.queue.addDownload(
         space: widget.space.id,
