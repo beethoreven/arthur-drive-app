@@ -32,6 +32,8 @@ class StatusScreen extends StatelessWidget {
           Text('阿舍雲現在不在線上', style: theme.textTheme.titleLarge),
           const SizedBox(height: 8),
           Text(offlineHint(state), textAlign: TextAlign.center),
+          const SizedBox(height: 4),
+          const Text('會自己隔一段時間再試；連上了就會繼續。', textAlign: TextAlign.center),
           const SizedBox(height: 24),
           FilledButton.icon(onPressed: state.boot, icon: const Icon(Icons.refresh), label: const Text('重試')),
         ]);

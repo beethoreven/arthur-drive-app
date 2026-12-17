@@ -80,9 +80,15 @@ class _RootScreenState extends State<RootScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
+    final state = AppScope.of(context, listen: false);
     if (lifecycle == AppLifecycleState.resumed) {
-      // 回到前景：排隊等著的傳輸現在就試一次。
-      AppScope.of(context, listen: false).queue.retryNow();
+      // 回到前景：排隊等著的傳輸現在就試一次；停在離線畫面時，到了重試的時間也馬上試。
+      if (state.hasQueue) state.queue.retryNow();
+      state.setForeground(true);
+    } else if (lifecycle == AppLifecycleState.hidden || lifecycle == AppLifecycleState.paused) {
+      // 看不到了（Android 退到背景、桌面版縮小或收起來）：離線重試先停。只是失去焦點（inactive）不算，
+      // 桌面版開在旁邊的視窗照樣要自己連上。
+      state.setForeground(false);
     }
   }
 

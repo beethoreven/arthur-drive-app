@@ -56,6 +56,10 @@ class AppState extends ChangeNotifier {
   late final UserClient client = UserClient(baseUrl: Uri.parse(apiBase), userAgent: userAgent);
   late TransferQueue queue;
 
+  /// [queue] 建好了沒有：init 還在讀鑰匙圈、資料夾時，App 就可能先收到「回到前景」。
+  bool get hasQueue => _hasQueue;
+  bool _hasQueue = false;
+
   /// 上傳的批次（同名檢查、詢問、排進佇列）：不綁在畫面上。
   late final Uploads uploads = Uploads(this);
 
@@ -150,6 +154,7 @@ class AppState extends ChangeNotifier {
       schedule: () => schedule,
       regainAccess: Platform.isMacOS ? _regainMacAccess : null,
     );
+    _hasQueue = true;
     queue.changes.listen(_onTransfers);
     try {
       downloadDir = await _storage.read(key: _downloadKey);
@@ -225,11 +230,103 @@ class AppState extends ChangeNotifier {
       _showProblem(e);
     }
     if (phase == Phase.updateRequired) return;
+    if (phase == Phase.offline) {
+      _scheduleOfflineRetry();
+    } else {
+      _stopOfflineRetry();
+    }
     notifyListeners();
     if (phase == Phase.ready && pendingRoute != null) {
       final route = pendingRoute!;
       pendingRoute = null;
       scheduleMicrotask(() => _routes.add(route));
+    }
+  }
+
+  // ------------------------------------------------------------ 離線時自己再試（跟網頁一樣）
+  //
+  // 阿舍雲在一台會睡覺的電腦上，連不到是常態。停在離線畫面時隔一段時間自己試一次（15 秒、30 秒、1 分、
+  // 2 分，之後每 5 分鐘；下一個清醒時段開始後 45 秒一定試一次），App 在背景時不試，回到前景時到期就馬上試。
+  // 只問 ping（不用登入、最便宜），連上了才重新 boot：試的時候畫面不會閃成「連線中」。
+
+  static const offlineRetryDelays = [
+    Duration(seconds: 15),
+    Duration(seconds: 30),
+    Duration(minutes: 1),
+    Duration(minutes: 2),
+    Duration(minutes: 5),
+  ];
+  static const retryAfterWindowStart = Duration(seconds: 45);
+
+  Timer? _offlineTimer;
+  int _offlineAttempt = 0;
+  DateTime? _offlineDue;
+  bool _offlineChecking = false;
+  bool _foreground = true;
+
+  /// 現在的時間（測試換成假的時鐘）。
+  @visibleForTesting
+  DateTime Function() clock = DateTime.now;
+
+  /// 下一次自動重試的時間（測試與畫面用；沒在等就是 null）。
+  DateTime? get offlineRetryAt => _offlineDue;
+
+  /// 第 [attempt] 次失敗後要等多久（attempt 從 0 起算）。下一個時段比退避的時間早開始時，等到它開始後 45 秒。
+  static Duration offlineRetryDelay(int attempt, List<Span>? windows, DateTime now) {
+    final backoff = offlineRetryDelays[attempt < offlineRetryDelays.length ? attempt : offlineRetryDelays.length - 1];
+    for (final w in windows ?? const <Span>[]) {
+      if (!w.start.isAfter(now)) continue;
+      final untilWindow = w.start.difference(now) + retryAfterWindowStart;
+      if (untilWindow < backoff) return untilWindow < offlineRetryDelays.first ? offlineRetryDelays.first : untilWindow;
+      break;
+    }
+    return backoff;
+  }
+
+  void _scheduleOfflineRetry() {
+    final now = clock().toUtc();
+    final delay = offlineRetryDelay(_offlineAttempt, schedule?.windows, now);
+    _offlineAttempt++;
+    _offlineDue = now.add(delay);
+    _offlineTimer?.cancel();
+    _offlineTimer = Timer(delay, () {
+      // 在背景就先不試，回到前景（setForeground）時到期了再試。
+      if (_foreground) unawaited(_retryOffline());
+    });
+  }
+
+  void _stopOfflineRetry() {
+    _offlineTimer?.cancel();
+    _offlineTimer = null;
+    _offlineDue = null;
+    _offlineAttempt = 0;
+  }
+
+  Future<void> _retryOffline() async {
+    if (phase != Phase.offline || _offlineChecking) return;
+    _offlineChecking = true;
+    try {
+      await client.ping();
+    } on OfflineException catch (e) {
+      _offlineChecking = false;
+      if (phase != Phase.offline) return; // 試的途中按了「重試」並且連上了
+      _wentOffline(e);
+      _scheduleOfflineRetry();
+      notifyListeners();
+      return;
+    } on Object {
+      // 連上了但有別的問題（例如版本太舊）：交給 boot 照平常的方式處理。
+    }
+    _offlineChecking = false;
+    if (phase == Phase.offline) await boot();
+  }
+
+  /// App 回到前景（true）或進到背景（false）。回到前景時，離線重試的時間已經到了就馬上試。
+  void setForeground(bool foreground) {
+    _foreground = foreground;
+    final due = _offlineDue;
+    if (foreground && phase == Phase.offline && due != null && !clock().toUtc().isBefore(due)) {
+      unawaited(_retryOffline());
     }
   }
 
@@ -524,6 +621,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _offlineTimer?.cancel();
     unawaited(queue.stop());
     client.close();
     _routes.close();
