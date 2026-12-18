@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
 import '../config.dart';
 import '../services/updates.dart';
 import '../widgets/common.dart';
+import '../widgets/update_download.dart';
 
 /// 連線中、不在線上、有問題（連結失效、沒有權限、公開入口關閉）時的整頁畫面。
 class StatusScreen extends StatelessWidget {
@@ -67,10 +70,28 @@ class UpdateRequiredScreen extends StatefulWidget {
 class _UpdateRequiredScreenState extends State<UpdateRequiredScreen> {
   bool _opening = false;
 
+  /// 每隔一段時間問一次服務的最低版本（擁有者降下來了就自己恢復；App 在背景時 recheckUpdate 不問）。
+  Timer? _recheck;
+
+  @override
+  void initState() {
+    super.initState();
+    _recheck = Timer.periodic(AppState.updateRecheckInterval, (_) {
+      if (mounted) unawaited(AppScope.of(context, listen: false).recheckUpdate(force: true));
+    });
+  }
+
+  @override
+  void dispose() {
+    _recheck?.cancel();
+    super.dispose();
+  }
+
   Future<void> _download() async {
     setState(() => _opening = true);
     try {
-      await openWebPage(await requiredUpdateUrl());
+      final update = await requiredUpdate();
+      if (mounted) await installUpdate(context, update);
     } on Object catch (e) {
       if (mounted) showSnack(context, '打不開下載頁：$e', error: true);
     } finally {

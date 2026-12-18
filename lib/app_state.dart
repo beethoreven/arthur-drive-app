@@ -194,7 +194,8 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// 服務說這個版本太舊（ping 的最低版本，或任何請求回 426）：換成「需要更新」，之後都停在那裡。
+  /// 服務說這個版本太舊（ping 的最低版本，或任何請求回 426）：換成「需要更新」，停在那裡，
+  /// 直到裝了新版，或擁有者把最低版本降下來（[recheckUpdate]）。
   void requireUpdate(String? min) {
     if (phase == Phase.updateRequired) return;
     requiredVersion = min;
@@ -241,6 +242,53 @@ class AppState extends ChangeNotifier {
       pendingRoute = null;
       scheduleMicrotask(() => _routes.add(route));
     }
+  }
+
+  // ------------------------------------------------------------ 「需要更新」時再問一次最低版本
+  //
+  // 擁有者可能把最低版本降下來（例如調錯了）：停在「需要更新」時，畫面每隔 [updateRecheckInterval]（只在前景）
+  // 和回到前景時問一次 ping 的 min_app_version；這一版已經夠新就離開「需要更新」，佇列接著傳，重新 boot。
+
+  static const updateRecheckInterval = Duration(minutes: 5);
+
+  /// 回到前景時最多多久問一次（桌面版每次視窗拿到焦點都算回到前景）。
+  static const updateRecheckMinGap = Duration(seconds: 30);
+
+  bool _updateChecking = false;
+  DateTime? _updateCheckedAt;
+
+  /// 停在「需要更新」時問一次服務的最低版本，夠新了就恢復。[force]＝不管上次多久前問過（定時器用）。
+  /// 連不上、出錯都留在原地，等下一次。
+  Future<void> recheckUpdate({bool force = false}) async {
+    if (phase != Phase.updateRequired || _updateChecking || !_foreground) return;
+    final now = clock().toUtc();
+    final last = _updateCheckedAt;
+    if (!force && last != null && now.difference(last) < updateRecheckMinGap) return;
+    _updateCheckedAt = now;
+    _updateChecking = true;
+    ServiceInfo fresh;
+    try {
+      fresh = await client.ping();
+    } on Object {
+      return;
+    } finally {
+      _updateChecking = false;
+    }
+    if (phase != Phase.updateRequired) return;
+    final min = fresh.minAppVersion;
+    if (min != null && compareVersions(appVersion, min) < 0) {
+      if (min != requiredVersion) {
+        requiredVersion = min;
+        notifyListeners();
+      }
+      return;
+    }
+    info = fresh;
+    requiredVersion = null;
+    phase = Phase.starting;
+    // 佇列被 426 停下來的話接著傳（之後又被回 426 會再停、再換回「需要更新」）。
+    if (hasQueue) queue.resumeAfterUpdate();
+    await boot();
   }
 
   // ------------------------------------------------------------ 離線時自己再試（跟網頁一樣）
@@ -321,9 +369,11 @@ class AppState extends ChangeNotifier {
     if (phase == Phase.offline) await boot();
   }
 
-  /// App 回到前景（true）或進到背景（false）。回到前景時，離線重試的時間已經到了就馬上試。
+  /// App 回到前景（true）或進到背景（false）。回到前景時，離線重試的時間已經到了就馬上試；
+  /// 停在「需要更新」就再問一次最低版本。
   void setForeground(bool foreground) {
     _foreground = foreground;
+    if (foreground && phase == Phase.updateRequired) unawaited(recheckUpdate());
     final due = _offlineDue;
     if (foreground && phase == Phase.offline && due != null && !clock().toUtc().isBefore(due)) {
       unawaited(_retryOffline());
@@ -613,7 +663,9 @@ class AppState extends ChangeNotifier {
     transferring = jobs.any((j) => j.state == JobState.running);
     final active = jobs.any((j) => j.state == JobState.running || j.state == JobState.queued);
     Background.instance.setActive(active, count: jobs.where((j) => !j.state.finished).length);
-    if (queue.waitingForLogin && phase == Phase.ready && session == null) {
+    // 只看「現在這個身分」（這條連結＋現在的帳號）的工作：別的帳號、別的連結的工作在等登入，
+    // 不該把正在看的公開連結鎖起來（那些工作在傳輸頁寫著要登入）。
+    if (phase == Phase.ready && session == null && queue.waitingForLoginAs(link: linkCode, account: transferAccount)) {
       _lock(forLink: linkCode != null, message: '登入已失效，請重新登入後繼續傳輸。');
       notifyListeners();
     }

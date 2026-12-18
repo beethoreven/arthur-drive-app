@@ -7,6 +7,10 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- 下載存到「下載/阿舍雲」：Android 9 以下要這個權限，Android 10 要 requestLegacyExternalStorage，11 起不用。 -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <!-- 更新時 App 自己下載新版的 APK、比對 SHA-256 相符後交給系統安裝（open_filex 的 FileProvider）。
+         沒有這個權限，系統的安裝程式會直接拒絕；第一次會請使用者允許「安裝不明應用程式」。
+         （Google Play 對這個權限有審查規定；App 目前從 GitHub Release 發布。） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 不備份、不在換手機時搬移：登入憑證用這台的 Keystore 加密，搬過去也解不開；
          上傳佇列記的是這台手機上的檔案位置，搬過去也沒有意義。 -->
     <application

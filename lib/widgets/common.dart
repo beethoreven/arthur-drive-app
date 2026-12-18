@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
 import '../services/updates.dart';
+import 'update_download.dart';
 
 /// 讓畫面拿到 [AppState]（狀態改變時重畫）。
 class AppScope extends InheritedNotifier<AppState> {
@@ -130,14 +131,16 @@ Future<void> showUpdateDialog(BuildContext context, UpdateInfo update) async {
       title: Text(update.required ? '要更新才能繼續使用' : '有新版 ${update.version}'),
       content: Text(!update.direct
           ? '${update.required ? '這一版太舊了。' : ''}請到網站下載新版。'
-          : update.required
-              ? '這一版太舊了，請下載新版 ${update.version}。'
-              : '可以到網頁下載新版。這一版沒有自動更新，下載後照網頁上的說明安裝就好。'),
+          : update.verified
+              ? '${update.required ? '這一版太舊了。' : ''}按「下載新版」，App 會下載新版 ${update.version}、檢查過跟公布的一樣再打開安裝。'
+              : update.required
+                  ? '這一版太舊了，請下載新版 ${update.version}。'
+                  : '可以到網頁下載新版。這一版沒有自動更新，下載後照網頁上的說明安裝就好。'),
       actions: [
         if (!update.required) TextButton(onPressed: () => Navigator.pop(context), child: const Text('之後再說')),
         FilledButton(
-          onPressed: () => openWebPage(update.url),
-          child: Text(update.direct ? '去下載' : '打開下載頁'),
+          onPressed: () => installUpdate(context, update),
+          child: Text(!update.direct ? '打開下載頁' : update.verified ? '下載新版' : '去下載'),
         ),
       ],
     ),

@@ -39,6 +39,7 @@ App 不直接碰雲端資料夾，全部經過服務的公開入口，權限、�
 | `lib/services/background.dart` | Android 的前景服務、Windows／Mac 的系統匣。 |
 | `lib/services/files.dart` | 選檔案與資料夾、下載的位置、打開下載好的檔案。 |
 | `lib/services/updates.dart` | 讀網頁上的 `version.json` 檢查新版。 |
+| `lib/services/installer.dart`、`lib/widgets/update_download.dart` | 更新時自己下載安裝檔、比對 SHA-256、打開安裝檔。 |
 | `lib/services/thumbnails.dart` | 大圖示模式的縮圖（同時最多 4 個請求、記憶體裡最多 200 張）。 |
 | `packaging/windows/` | Windows 安裝檔（Inno Setup）。 |
 | `tool/make_icons.ps1` | 產生各平台的圖示。 |
@@ -73,7 +74,7 @@ App 不直接碰雲端資料夾，全部經過服務的公開入口，權限、�
 
 ### 更新
 
-App 打開時讀網頁上的 `version.json`（一開始就照 `android`、`windows`、`macos` 分開寫），有新版就提示到下載頁下載。真正擋住舊版的是阿舍雲管理設定的「App 的最低版本」：服務在 `ping` 帶這個版本，其他請求對比它舊的 App 回 426；App 看到就換成整頁的「需要更新」（不能返回，只能按「下載新版」打開 `version.json` 這個平台的安裝檔，查不到就打開網站的下載頁）。1.0.0 以前的 App 看不懂 426，要讓它們更新還是靠 `version.json` 的 `min`。沒有簽章的 App 不能自己在背景更新。安裝檔放在這個 repo 的 GitHub Release，檔名帶版本號，網頁的下載頁連到 `releases/download/v<版本>/<檔名>`。
+App 打開時讀網頁上的 `version.json`（一開始就照 `android`、`windows`、`macos` 分開寫），有新版就提示下載。各平台有 `sha256`（安裝檔的 SHA-256，64 個小寫十六進位）而且網址是這個 repo 的 GitHub Release 時，App 自己把安裝檔下載到暫存資料夾（Android 是 App 自己的快取），顯示進度、可以取消，算出的 SHA-256 跟公布的相符才打開：Android 交給系統安裝（要 `REQUEST_INSTALL_PACKAGES`，第一次會請使用者允許「安裝不明應用程式」），Windows 執行安裝程式後 App 自己結束，Mac 用 `open` 掛上 dmg。不符就不打開、刪掉檔案，提供網站下載頁的按鈕；沒有 `sha256`（舊的網頁）就照舊交給瀏覽器下載。真正擋住舊版的是阿舍雲管理設定的「App 的最低版本」：服務在 `ping` 帶這個版本，其他請求對比它舊的 App 回 426；App 看到就換成整頁的「需要更新」（不能返回，只能按「下載新版」，跟上面一樣下載 `version.json` 這個平台的安裝檔，查不到就打開網站的下載頁）。停在這一頁時，回到前景和每 5 分鐘（只在前景）會再問一次 `ping` 的最低版本：擁有者把它降下來了，就自己回到原本的畫面，傳輸佇列接著傳。1.0.0 以前的 App 看不懂 426，要讓它們更新還是靠 `version.json` 的 `min`。沒有簽章的 App 不能自己在背景更新。安裝檔放在這個 repo 的 GitHub Release，檔名帶版本號，網頁的下載頁連到 `releases/download/v<版本>/<檔名>`。
 
 ### 沒有簽章的代價
 
@@ -190,7 +191,7 @@ App 打開時讀網頁上的 `version.json`（一開始就照 `android`、`windo
 ## Part E. 發布
 
 1. 在這個 repo 建 GitHub Release（標籤 `v<版本>`），附上帶版本號的 `ArthurDrive-App-<版本>.apk`、`ArthurDrive-App-Setup-<版本>.exe`、`ArthurDrive-App-<版本>.dmg`（APK 建出來的檔名沒有版本號，上傳前改名）。Release 說明列出每個安裝檔的 SHA-256（PowerShell `Get-FileHash <檔案>`、Mac `shasum -a 256 <檔案>`），下載的人可以核對。
-2. 更新網頁的 `download.html` 與 `version.json`：下載網址改成 `releases/download/v<版本>/<檔名>`，`version.json` 各平台的 `version` 也改（服務的 API 有不相容的改動時一併提高 `min`），推上網頁的 repo。
+2. 更新網頁的 `download.html` 與 `version.json`：下載網址改成 `releases/download/v<版本>/<檔名>`，`version.json` 各平台的 `version`、`sha256`（安裝檔的 SHA-256，例如 `shasum -a 256 <檔名>`）也改（服務的 API 有不相容的改動時一併提高 `min`），推上網頁的 repo。
 3. 在手機與電腦各裝一次新版，確認登入、瀏覽、上傳、下載。
 4. 要讓舊版不能再用時，新版上了 Release 之後，到阿舍雲管理的設定把「App 的最低版本」改成新版的版本號。
 
@@ -271,7 +272,7 @@ Tapping a `https://arthur-drive.github.io/arthur-drive-web/#…` URL on a phone 
 
 ### Updates
 
-When it opens, the app reads `version.json` on the web page (split by `android`, `windows`, `macos` from the start) and, if there is a newer version, asks you to download it from the download page. What actually blocks old versions is the manager's "minimum app version" setting: the service includes it in `ping` and answers other requests from older apps with 426, and the app then switches to a full-page "update required" screen (no going back; its only button opens this platform's installer from `version.json`, or the web download page if that cannot be read). Apps from 1.0.0 and earlier do not understand 426, so `min` in `version.json` is still what prompts them. An unsigned app cannot update itself in the background. Installers are on this repo's GitHub Releases with the version in their names, and the download page links to `releases/download/v<version>/<name>`.
+When it opens, the app reads `version.json` on the web page (split by `android`, `windows`, `macos` from the start) and, if there is a newer version, offers to download it. When the platform entry has `sha256` (the installer's SHA-256, 64 lowercase hex digits) and the URL is this repo's GitHub Releases, the app downloads the installer itself into a temporary folder (on Android its own cache), showing progress with a Cancel button, and opens it only if the SHA-256 matches: Android hands it to the system installer (needs `REQUEST_INSTALL_PACKAGES`; the first time the user is asked to allow installing unknown apps), Windows runs the installer and the app quits itself, the Mac mounts the dmg with `open`. On a mismatch nothing is opened, the file is deleted and a button opens the web download page; without `sha256` (an older web page) the browser downloads it as before. What actually blocks old versions is the manager's "minimum app version" setting: the service includes it in `ping` and answers other requests from older apps with 426, and the app then switches to a full-page "update required" screen (no going back; its only button downloads this platform's installer from `version.json` as above, or opens the web download page if that cannot be read). While on that screen the app asks `ping` for the minimum version again whenever it comes to the foreground and every 5 minutes in the foreground: if the owner lowered it, the app goes back to where it was and the transfer queue resumes. Apps from 1.0.0 and earlier do not understand 426, so `min` in `version.json` is still what prompts them. An unsigned app cannot update itself in the background. Installers are on this repo's GitHub Releases with the version in their names, and the download page links to `releases/download/v<version>/<name>`.
 
 ### The cost of being unsigned
 
@@ -388,6 +389,6 @@ If the icon changed, regenerate it first: `powershell -NoProfile -ExecutionPolic
 ### Part E. Releasing
 
 1. Create a GitHub Release in this repo (tag `v<version>`) with the versioned `ArthurDrive-App-<version>.apk`, `ArthurDrive-App-Setup-<version>.exe` and `ArthurDrive-App-<version>.dmg` attached (the APK is built without the version in its name: rename it before uploading). List each installer's SHA-256 in the release notes (PowerShell `Get-FileHash <file>`, Mac `shasum -a 256 <file>`) so downloaders can check it.
-2. Update `download.html` and `version.json` on the web page: point the download links to `releases/download/v<version>/<name>` and set each platform's `version` in `version.json` ( raise `min` too when the service API changes incompatibly) and push the web repo.
+2. Update `download.html` and `version.json` on the web page: point the download links to `releases/download/v<version>/<name>` and set each platform's `version` and `sha256` (the installer's SHA-256, for example `shasum -a 256 <name>`) in `version.json` ( raise `min` too when the service API changes incompatibly) and push the web repo.
 3. Install the new version on a phone and a computer and check sign-in, browsing, upload and download.
 4. To stop old versions from working, once the new version is on Releases set "App 的最低版本" (minimum app version) in the manager's settings to the new version.

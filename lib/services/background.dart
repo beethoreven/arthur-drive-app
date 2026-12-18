@@ -142,6 +142,9 @@ class Background {
     _window?.focus();
   }
 
+  /// 真的結束 App（不是收到系統匣）：例如 Windows 打開了新版的安裝程式，App 要關掉它才換得了檔案。
+  void quit() => _quit();
+
   void _quit() {
     if (!(Platform.isWindows || Platform.isMacOS)) return;
     _hideTray();
