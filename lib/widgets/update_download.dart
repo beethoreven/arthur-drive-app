@@ -28,13 +28,26 @@ Future<void> installUpdate(BuildContext context, UpdateInfo update) async {
 enum _Stage { downloading, opening, failed, mismatch, cannotOpen }
 
 class UpdateDownloadDialog extends StatefulWidget {
-  const UpdateDownloadDialog({super.key, required this.update, this.fetch = httpFetch, this.folder, this.open});
+  const UpdateDownloadDialog({
+    super.key,
+    required this.update,
+    this.fetch = httpFetch,
+    this.folder,
+    this.open,
+    this.quitAfterOpen,
+    this.quit,
+  });
   final UpdateInfo update;
 
   /// 測試換成假的來源、資料夾與「打開」。
   final InstallerFetch fetch;
   final Directory? folder;
   final Future<String?> Function(File file)? open;
+
+  /// 打開安裝程式後要不要結束 App（預設只有 Windows 要），以及怎麼結束（預設 [Background.quit]）。
+  /// 測試要換掉：真的結束的話，整個測試行程也跟著結束（Windows 上 flutter test 曾因此跑不完）。
+  final bool? quitAfterOpen;
+  final void Function()? quit;
 
   @override
   State<UpdateDownloadDialog> createState() => _UpdateDownloadDialogState();
@@ -101,7 +114,7 @@ class _UpdateDownloadDialogState extends State<UpdateDownloadDialog> {
         });
         return;
       }
-      if (Platform.isWindows) {
+      if (widget.quitAfterOpen ?? Platform.isWindows) {
         // 安裝程式要換掉 App 的檔案：App 自己結束（按 X 只會收到系統匣，安裝程式關不掉它）。
         // 先把傳輸佇列存好，更新後的 App 接著傳。
         try {
@@ -110,7 +123,7 @@ class _UpdateDownloadDialogState extends State<UpdateDownloadDialog> {
         } on Object {
           // 存不了也照樣結束：佇列平常就隨時在存。
         }
-        Background.instance.quit();
+        (widget.quit ?? Background.instance.quit)();
         return;
       }
       Navigator.of(context).pop();

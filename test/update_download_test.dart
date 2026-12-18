@@ -73,6 +73,7 @@ void main() {
               opened.add(file);
               return null;
             },
+            quitAfterOpen: false,
           ),
         ),
       ),
@@ -80,6 +81,22 @@ void main() {
     await settle(tester);
     expect(opened, hasLength(1));
     expect(opened.single.path.endsWith('ArthurDrive-App-1.5.0.apk'), isTrue);
+  });
+
+  testWidgets('相符（Windows）：打開安裝程式後 App 自己結束，安裝程式才換得掉檔案', (tester) async {
+    var quits = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: UpdateDownloadDialog(
+        update: update,
+        fetch: serve(content),
+        folder: Directory('${dir.path}/update'),
+        open: (file) async => null,
+        quitAfterOpen: true,
+        quit: () => quits++,
+      ),
+    ));
+    await settle(tester);
+    expect(quits, 1);
   });
 
   testWidgets('斷線：顯示下載失敗，按重試再下載一次', (tester) async {
