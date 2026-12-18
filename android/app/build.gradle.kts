@@ -6,11 +6,23 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// 正式版的簽章：android/key.properties（不進版控）寫 storeFile、storePassword、keyAlias、keyPassword。
+// 正式版的簽章：key.properties（不進版控）寫 storeFile、storePassword、keyAlias、keyPassword。
+// 依序找：環境變數 ARTHUR_DRIVE_KEY_PROPERTIES 指的檔案 → 家目錄的 Keys/arthur-drive/key.properties → android/key.properties。
+// 金鑰放在專案資料夾外（家目錄的 Keys），在這台電腦上工作的 agent 讀不到（見 README）。
+// storeFile 可以是絕對路徑、~/ 開頭，或相對於 key.properties 所在的資料夾。
 // 金鑰弄丟就不能再發新版給已經安裝的人，一定要另外備份。沒有這個檔時正式版建置會失敗，不會退回除錯用的金鑰。
+val keyPropertiesFile: File? = listOfNotNull(
+    System.getenv("ARTHUR_DRIVE_KEY_PROPERTIES")?.takeIf { it.isNotBlank() }?.let { File(it) },
+    File(System.getProperty("user.home"), "Keys/arthur-drive/key.properties"),
+    rootProject.file("key.properties"),
+).firstOrNull { it.isFile }
 val keyProperties = Properties().apply {
-    val file = rootProject.file("key.properties")
-    if (file.exists()) file.inputStream().use { load(it) }
+    keyPropertiesFile?.inputStream()?.use { load(it) }
+}
+
+fun keyStoreFile(path: String): File {
+    val expanded = if (path.startsWith("~/")) File(System.getProperty("user.home"), path.substring(2)) else File(path)
+    return if (expanded.isAbsolute) expanded else File(keyPropertiesFile!!.parentFile, path)
 }
 
 android {
@@ -26,7 +38,7 @@ android {
     signingConfigs {
         if (keyProperties.containsKey("storeFile")) {
             create("release") {
-                storeFile = rootProject.file(keyProperties.getProperty("storeFile"))
+                storeFile = keyStoreFile(keyProperties.getProperty("storeFile"))
                 storePassword = keyProperties.getProperty("storePassword")
                 keyAlias = keyProperties.getProperty("keyAlias")
                 keyPassword = keyProperties.getProperty("keyPassword")
@@ -59,7 +71,7 @@ android {
 tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
     doFirst {
         if (!keyProperties.containsKey("storeFile")) {
-            throw GradleException("找不到 android/key.properties：正式版要用自己的簽章金鑰（見 README）")
+            throw GradleException("找不到 key.properties（家目錄的 Keys/arthur-drive/ 或 android/）：正式版要用自己的簽章金鑰（見 README）")
         }
     }
 }

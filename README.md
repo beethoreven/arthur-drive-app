@@ -117,16 +117,19 @@ App 打開時讀網頁上的 `version.json`（一開始就照 `android`、`windo
 
 ## Part C. Android 簽章金鑰與網址驗證
 
+金鑰與密碼放在專案資料夾外面：家目錄的 `Keys\arthur-drive\`（Mac 是 `~/Keys/arthur-drive/`）。在專案裡工作的程式與 AI 助手讀不到，也不會跟著專案被複製或打包。建置時依序找：環境變數 `ARTHUR_DRIVE_KEY_PROPERTIES` 指的檔案 → `Keys\arthur-drive\key.properties` → `android\key.properties`（舊的位置，還能用）。
+
 1. 產生金鑰（只做一次，**一定要另外備份金鑰檔與密碼**）：
 
    ```powershell
-   keytool -genkeypair -v -keystore android\arthur-drive-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias arthur-drive
-   keytool -list -v -keystore android\arthur-drive-release.jks -alias arthur-drive
+   mkdir $HOME\Keys\arthur-drive
+   keytool -genkeypair -v -keystore $HOME\Keys\arthur-drive\arthur-drive-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias arthur-drive
+   keytool -list -v -keystore $HOME\Keys\arthur-drive\arthur-drive-release.jks -alias arthur-drive
    ```
 
    第二行印出 SHA-1（填 Part B）與 SHA-256（填下面的 `assetlinks.json`）。
 
-2. 建 `android\key.properties`（不進版控）：
+2. 在同一個資料夾建 `key.properties`。`storeFile` 可以寫絕對路徑、`~/` 開頭，或只寫檔名（相對於 `key.properties` 所在的資料夾）：
 
    ```properties
    storeFile=arthur-drive-release.jks
@@ -312,16 +315,19 @@ In the Google Cloud console (the same project as the web page) → Google Auth P
 
 ### Part C. Android signing key and link verification
 
+The key and its passwords live outside the project folder, in `Keys\arthur-drive\` under your home folder (`~/Keys/arthur-drive/` on a Mac), where programs and AI assistants working inside the project cannot read them and where they are never copied or packaged with it. The build looks, in order, for the file named by the `ARTHUR_DRIVE_KEY_PROPERTIES` environment variable, then `Keys\arthur-drive\key.properties`, then `android\key.properties` (the old location, still accepted).
+
 1. Create the key (once; **back up the key file and passwords separately**):
 
    ```powershell
-   keytool -genkeypair -v -keystore android\arthur-drive-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias arthur-drive
-   keytool -list -v -keystore android\arthur-drive-release.jks -alias arthur-drive
+   mkdir $HOME\Keys\arthur-drive
+   keytool -genkeypair -v -keystore $HOME\Keys\arthur-drive\arthur-drive-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias arthur-drive
+   keytool -list -v -keystore $HOME\Keys\arthur-drive\arthur-drive-release.jks -alias arthur-drive
    ```
 
    The second command prints the SHA-1 (for Part B) and SHA-256 (for `assetlinks.json` below).
 
-2. Create `android\key.properties` (not in version control):
+2. Create `key.properties` in the same folder. `storeFile` may be an absolute path, start with `~/`, or be just the file name (relative to the folder holding `key.properties`):
 
    ```properties
    storeFile=arthur-drive-release.jks
