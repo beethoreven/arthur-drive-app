@@ -97,4 +97,19 @@ void main() {
     expect(accessForPath(access, '${dir.path}$sep單一.txt'), 'B2');
     expect(accessForPath(access, '${root}2${sep}x.jpg'), isNull, reason: '名稱開頭一樣的別的資料夾不算');
   });
+
+  group('打開下載好的檔案', () {
+    test('Android 不直接打開安裝檔，並說明要去哪裡打開', () async {
+      for (final name in ['app.apk', 'APP.APK', 'bundle.xapk']) {
+        final problem = await openLocal('/storage/emulated/0/Download/阿舍雲/$name', android: true);
+        expect(problem, contains('安裝檔'), reason: name);
+      }
+    });
+
+    test('只有安裝檔會被擋下', () {
+      expect(isAndroidInstaller('/x/照片.jpg'), isFalse);
+      expect(isAndroidInstaller('/x/app.apk.zip'), isFalse);
+      expect(isAndroidInstaller('/x/apk'), isFalse);
+    });
+  });
 }

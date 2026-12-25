@@ -205,8 +205,17 @@ String uniqueFolderPath(String folder, String name, {Iterable<String> taken = co
   return candidate;
 }
 
-/// 用系統預設的程式打開（下載好的檔案）。
-Future<String?> openLocal(String path) async {
+/// Android 的安裝檔（打開就是安裝畫面）。
+bool isAndroidInstaller(String path) => RegExp(r'\.(apk|apks|apkm|xapk)$', caseSensitive: false).hasMatch(path);
+
+/// 用系統預設的程式打開（下載好的檔案）。成功回 null，不能打開回原因。
+///
+/// Android 上不打開安裝檔：這個 App 為了更新自己，通常已經被允許安裝應用程式，一按就會進安裝畫面，
+/// 而檔案可能是別人放的。[android] 給測試用。
+Future<String?> openLocal(String path, {bool? android}) async {
+  if ((android ?? Platform.isAndroid) && isAndroidInstaller(path)) {
+    return '這是安裝檔，為了安全不從這裡打開。確定要安裝的話，請用手機的檔案管理員到「下載」裡的「阿舍雲」資料夾打開它';
+  }
   final result = await OpenFilex.open(path);
   return result.type == ResultType.done ? null : result.message;
 }

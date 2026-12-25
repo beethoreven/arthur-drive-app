@@ -37,7 +37,7 @@ App 不直接碰雲端資料夾，全部經過服務的公開入口，權限、�
 | `lib/screens/` | 登入、首頁、檔案清單、預覽、傳輸、帳號。 |
 | `lib/services/google_login.dart` | 拿 Google 的 ID 憑證（手機與桌面兩套）。 |
 | `lib/services/background.dart` | Android 的前景服務、Windows／Mac 的系統匣。 |
-| `lib/services/files.dart` | 選檔案與資料夾、下載的位置、打開下載好的檔案。 |
+| `lib/services/files.dart` | 選檔案與資料夾、下載的位置、打開下載好的檔案（Android 的安裝檔不直接打開：檔案可能是別人放的，而這個 App 為了更新自己通常已經被允許安裝應用程式）。 |
 | `lib/services/updates.dart` | 讀網頁上的 `version.json` 檢查新版。 |
 | `lib/services/installer.dart`、`lib/widgets/update_download.dart` | 更新時自己下載安裝檔、比對 SHA-256、打開安裝檔。 |
 | `lib/services/thumbnails.dart` | 大圖示模式的縮圖（同時最多 4 個請求、記憶體裡最多 200 張）。 |
@@ -236,7 +236,7 @@ The app never touches the cloud folder directly. Everything goes through the ser
 | `lib/screens/` | Sign-in, home, file list, preview, transfers, account. |
 | `lib/services/google_login.dart` | Getting a Google ID token (one way on phones, another on desktop). |
 | `lib/services/background.dart` | The Android foreground service, the Windows/Mac tray icon. |
-| `lib/services/files.dart` | Picking files and folders, download locations, opening downloaded files. |
+| `lib/services/files.dart` | Picking files and folders, download locations, opening downloaded files (Android installers are not opened directly: the file may have been put there by someone else, and this app is usually allowed to install apps so that it can update itself). |
 | `lib/services/updates.dart` | Checking for a new version via `version.json` on the web page. |
 | `lib/services/thumbnails.dart` | Thumbnails for the large-icon view (at most 4 requests at a time, at most 200 kept in memory). |
 | `packaging/windows/` | Windows installer (Inno Setup). |
