@@ -45,6 +45,7 @@ class _SharedWithMeState extends State<_SharedWithMe> {
   bool _truncated = false;
   List<String> _problems = const [];
   int _generation = 0;
+  bool _refreshing = false;
 
   @override
   void dispose() {
@@ -143,6 +144,16 @@ class _SharedWithMeState extends State<_SharedWithMe> {
     if (_searchQuery != null) unawaited(_runSearch(_searchQuery!));
   }
 
+  /// 工具列的「重新整理」：重新拿一次分享給這個人的項目，搜尋中的話也重新搜尋。
+  Future<void> _refresh() async {
+    final state = AppScope.of(context, listen: false);
+    setState(() => _refreshing = true);
+    await guarded(context, state.refreshSpaces);
+    if (!mounted) return;
+    setState(() => _refreshing = false);
+    _changed();
+  }
+
   /// 結果的 ⋮：跟資料夾裡一樣照權限列（整個分享就是一個檔案的，只能打開與下載），另外有「打開所在資料夾」。
   void _hitActions(SearchHit hit, RenderBox button) {
     final whole = hit.space.isFile;
@@ -231,6 +242,9 @@ class _SharedWithMeState extends State<_SharedWithMe> {
       appBar: AppBar(
         title: const Text(driveRootName),
         actions: [
+          // 手機用下拉重新整理。
+          if (isDesktop)
+            IconButton(tooltip: '重新整理', icon: const Icon(Icons.refresh), onPressed: _refreshing ? null : _refresh),
           if (!isDesktop && spaces.isNotEmpty)
             IconButton(
               tooltip: '搜尋',

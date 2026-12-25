@@ -462,6 +462,16 @@ class _BrowserScreenState extends State<BrowserScreen> {
     if (_searching) unawaited(_runSearch(_searchQuery!));
   }
 
+  /// 工具列的「重新整理」：最上層沒有「離開再進來」可以重新讀。讀不到時留著原本的清單並說明原因
+  /// （連不上的話已經有「不在線上」的橫幅）。
+  Future<void> _refresh() async {
+    if (_searching) unawaited(_runSearch(_searchQuery!));
+    await _load();
+    final error = _error;
+    if (!mounted || error == null || error is OfflineException) return;
+    showSnack(context, AppScope.of(context, listen: false).describe(error), error: true);
+  }
+
   /// 一項的選單；搜尋結果的多一個「打開所在資料夾」。
   EntryMenu _menuFor({bool fromSearch = false}) => EntryMenu(
         context: context,
@@ -1072,6 +1082,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
               isDesktop
                   ? TextButton.icon(onPressed: _currentFolderInfo, icon: const Icon(Icons.info_outline), label: const Text('資料夾資訊'))
                   : IconButton(tooltip: '資料夾資訊', icon: const Icon(Icons.info_outline), onPressed: _currentFolderInfo),
+            // 手機用下拉重新整理。
+            if (isDesktop && (_listing?.isDir ?? false))
+              IconButton(tooltip: '重新整理', icon: const Icon(Icons.refresh), onPressed: _loading ? null : _refresh),
             if (!isDesktop && (_listing?.isDir ?? false))
               IconButton(
                 tooltip: '搜尋',
