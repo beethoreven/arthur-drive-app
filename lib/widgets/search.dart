@@ -16,7 +16,7 @@ bool nameMatches(String name, String filter) {
 }
 
 /// 結果所在的位置，從搜尋的起點算起，例如「2026 / 春」；就在起點那一層寫「（這裡）」。
-/// prefix 是被分享的人最上層那一層的分享名稱（「遺囑 / 2026」）。
+/// prefix 是被分享的人最上層那一層的分享名稱（「文件 / 2026」）。
 String locationOf(String path, {String base = '', String? prefix}) {
   var parent = parentPath(path);
   if (base.isNotEmpty) {
@@ -105,7 +105,7 @@ class SearchResultsView extends StatelessWidget {
   final ValueChanged<SearchHit> onOpen;
   final void Function(SearchHit hit, RenderBox button) onMore;
 
-  /// 合併好幾個空間的結果時，找不了的那幾個（「遺囑」：原因）。
+  /// 合併好幾個空間的結果時，找不了的那幾個（「文件」：原因）。
   final List<String> problems;
 
   @override

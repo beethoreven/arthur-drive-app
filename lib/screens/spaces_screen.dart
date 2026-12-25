@@ -13,7 +13,7 @@ import 'preview_screen.dart';
 import 'transfers_screen.dart';
 
 /// 首頁「阿舍雲端硬碟」：擁有者直接是整個雲端硬碟；經由連結打開的直接是那一項（不能往上）；
-/// 被分享的人一律先看到這一層，分享給他的項目列在底下（路徑顯示成「阿舍雲端硬碟 / 遺囑」）。
+/// 被分享的人一律先看到這一層，分享給他的項目列在底下（路徑顯示成「阿舍雲端硬碟 / 文件」）。
 class SpacesScreen extends StatelessWidget {
   const SpacesScreen({super.key});
 

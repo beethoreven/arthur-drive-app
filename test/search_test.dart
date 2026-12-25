@@ -7,8 +7,8 @@ void main() {
     expect(locationOf('a.txt'), '（這裡）');
     expect(locationOf('2026/春/a.txt', base: '2026'), '春');
     expect(locationOf('2026/a.txt', base: '2026'), '（這裡）');
-    expect(locationOf('2026/春/a.txt', prefix: '遺囑'), '遺囑 / 2026 / 春');
-    expect(locationOf('a.txt', prefix: '遺囑'), '遺囑');
+    expect(locationOf('2026/春/a.txt', prefix: '文件'), '文件 / 2026 / 春');
+    expect(locationOf('a.txt', prefix: '文件'), '文件');
   });
 
   test('過濾不分大小寫、轉成 NFC 再比，空的全部符合', () {
