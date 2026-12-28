@@ -22,6 +22,7 @@ AppId={{6D3C2B7E-4F1A-4C5D-9E8B-2A7F0C1D3E54}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
+VersionInfoVersion={#MyAppVersion}
 UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
 DefaultDirName={localappdata}\Programs\ArthurDriveApp
