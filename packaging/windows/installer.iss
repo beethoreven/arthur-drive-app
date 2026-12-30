@@ -9,6 +9,8 @@
 
 #define MyAppName "阿舍雲端硬碟"
 #define MyAppExeName "ArthurDriveApp.exe"
+; 跟 windows\runner\main.cpp 的 kSingleInstanceMutex 一致。
+#define RunningMutex "Local\io.github.arthurdrive.arthurDriveApp.SingleInstance"
 #define BuiltExe AddBackslash(SourcePath) + "..\..\build\windows\x64\runner\Release\" + MyAppExeName
 #if !FileExists(BuiltExe)
   #error 找不到 build\windows\x64\runner\Release\ArthurDriveApp.exe：請執行 build_installer.bat
@@ -43,12 +45,12 @@ RestartApplications=no
 [Tasks]
 Name: "desktopicon"; Description: "在桌面建立捷徑"; GroupDescription: "捷徑："; Flags: unchecked
 
-[InstallDelete]
-; Flutter 的 data 資料夾整個換掉，免得留下新版已經不用的檔案。
-Type: filesandordirs; Name: "{app}\data"
-
 [Files]
-Source: "..\..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+; 先放執行檔，放好了才由 RemoveOldData 刪掉舊的 data，再放其他檔案：執行檔被防毒封住或還在使用中時，
+; 安裝會停在第一個檔案，舊版原封不動。不要改回 [InstallDelete]：那會先刪掉舊檔，執行檔放不進去時新的舊的都不能用。
+; 也不要在 PrepareToInstall 檢查寫不寫得進去：那時候 Windows 還沒關掉開著的 App，會誤擋更新。
+Source: "..\..\build\windows\x64\runner\Release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: RemoveOldData
+Source: "..\..\build\windows\x64\runner\Release\*"; Excludes: "\{#MyAppExeName}"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -61,6 +63,46 @@ Filename: "{app}\{#MyAppExeName}"; Description: "現在打開{#MyAppName}"; Flag
 Type: dirifempty; Name: "{app}"
 
 [Code]
+var
+  WasRunning, Started, ExePlaced, Installed: Boolean;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  WasRunning := CheckForMutexes('{#RunningMutex}');
+end;
+
+{ Flutter 的 data 資料夾整個換掉，免得留下新版已經不用的檔案。 }
+procedure RemoveOldData;
+begin
+  ExePlaced := True;
+  DelTree(ExpandConstant('{app}\data'), True, True, True);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    Started := True;
+  if CurStep = ssPostInstall then
+    Installed := True;
+end;
+
+{ 執行檔放不進去、安裝停下來時：說明原因，剛才被關掉的 App 也叫回來（檔案沒動，照樣能用）。 }
+procedure DeinitializeSetup;
+var
+  Exe: String;
+  ResultCode: Integer;
+begin
+  if Installed or ExePlaced or not Started then
+    Exit;
+  Exe := ExpandConstant('{app}\{#MyAppExeName}');
+  if WasRunning and FileExists(Exe) and not CheckForMutexes('{#RunningMutex}') then
+    Exec(Exe, '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+  SuppressibleMsgBox('沒有裝好，原本的檔案都沒有換掉。' + #13#10#13#10 +
+    '如果是這個檔案換不掉，可能是還在使用中，或被防毒軟體封住了：' + #13#10 + Exe + #13#10#13#10 +
+    '請先關掉{#MyAppName}再重新執行安裝檔；還是不行的話，看看防毒軟體的隔離區，或重新開機再試。', mbError, MB_OK, IDOK);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Data: String;
